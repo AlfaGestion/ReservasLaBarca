@@ -34,4 +34,7 @@
     <?php foreach (['resumen' => 'Resumen', 'reservas' => 'Reservas', 'partidos' => 'Partidos abiertos', 'jugadores' => 'Jugadores', 'servicios' => 'Servicios / Precios', 'descuentos' => 'Descuentos', 'configuracion' => 'Configuración del portal'] as $key => $label): ?>
         <a class="nav-link <?= $portalSection === $key ? 'active' : '' ?>" href="<?= base_url('admin/portal?section=' . $key) ?>"><?= esc($label) ?></a>
     <?php endforeach; ?>
+    <a class="nav-link <?= $portalSection === 'reputacion' ? 'active' : '' ?>" href="<?= base_url('admin/portal?section=reputacion') ?>">Reputación</a>
+    <a class="nav-link <?= $portalSection === 'asistencias' ? 'active' : '' ?>" href="<?= base_url('admin/portal?section=asistencias') ?>">Asistencias</a>
+    <a class="nav-link <?= $portalSection === 'devoluciones' ? 'active' : '' ?>" href="<?= base_url('admin/portal?section=devoluciones') ?>">Devoluciones</a>
 </nav>

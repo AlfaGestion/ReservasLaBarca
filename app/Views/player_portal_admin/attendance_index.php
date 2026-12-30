@@ -1,0 +1,9 @@
+<?php echo $this->extend('templates/dashboard_panel') ?>
+<?php echo $this->section('title') ?><title>Confirmar asistencias</title><?php echo $this->endSection() ?>
+<?php echo $this->section('content') ?>
+<div class="container-fluid py-4 portal-admin">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4"><div><span class="text-uppercase small text-warning fw-bold">Administración</span><h1 class="mb-1">Confirmar asistencias</h1><p class="text-muted mb-0">La reputación se actualiza únicamente cuando el personal confirma presentes y ausentes.</p></div></div>
+    <?= view('player_portal_admin/_nav', ['section' => $section]) ?>
+    <div class="card"><div class="card-body"><h2 class="h4">Partidos</h2><div class="table-responsive"><table class="table table-hover"><thead><tr><th>Partido</th><th>Fecha y horario</th><th>Estado</th><th></th></tr></thead><tbody><?php foreach ($matches as $match): ?><tr><td><strong><?= esc($match['service_name'] ?? 'Partido') ?></strong><br><?= esc($match['field_name'] ?? '') ?></td><td><?= esc(date('d/m/Y', strtotime($match['date']))) ?><br><?= esc(substr($match['time_from'], 0, 5) . ' a ' . substr($match['time_until'], 0, 5)) ?></td><td><?= $match['status'] === 'cancelled' || ! empty($match['annulled']) ? '<span class="badge text-bg-danger">Cancelado</span>' : '<span class="badge text-bg-success">Disponible</span>' ?></td><td><?php if ($match['status'] !== 'cancelled' && empty($match['annulled'])): ?><a class="btn btn-sm btn-primary" href="<?= base_url('admin/portal/partidos/' . (int) $match['id'] . '/asistencia') ?>">Cargar asistencia</a><?php else: ?><span class="text-muted small">Sin penalización</span><?php endif; ?></td></tr><?php endforeach; ?><?php if ($matches === []): ?><tr><td colspan="4" class="text-muted">Todavía no hay partidos cargados.</td></tr><?php endif; ?></tbody></table></div></div></div>
+</div>
+<?php echo $this->endSection() ?>

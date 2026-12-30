@@ -1365,6 +1365,18 @@ class MercadoPago extends BaseController
                 && !empty($bookingArr['matchOptions']['enabled'])
                 ? $bookingArr['matchOptions']
                 : null;
+            $venueRequested = $matchOptions && ($matchOptions['payment_mode'] ?? '') === 'venue';
+            $venuePayment = false;
+            if ($venueRequested) {
+                $matchSettings = $db->tableExists('player_match_settings')
+                    ? ($db->table('player_match_settings')->where('id', 1)->get()->getRowArray() ?: [])
+                    : [];
+                $sportService = $db->table('services')->where('code', (string) ($primaryField['service_type'] ?? ''))->get()->getRowArray() ?: [];
+                if (empty($matchSettings['payment_mode_venue']) || (int) ($sportService['is_sport'] ?? 0) !== 1) {
+                    return $this->response->setJSON($this->setResponse(409, true, null, 'La modalidad de pago seleccionada no está disponible para este servicio.'));
+                }
+                $venuePayment = true;
+            }
             $bookingPhone = trim((string) ($bookingArr['telefono'] ?? $bookingArr['phone'] ?? ''));
             $customerOfferService = new CustomerOfferService();
             $bookingQuote = $customerOfferService->calculateBookingQuote(
@@ -1429,7 +1441,7 @@ class MercadoPago extends BaseController
             $bookingArr['use_offer'] = $bookingArr['customer_offer_id'] ? 1 : 0;
 
             // Crear la reserva provisional antes de generar las preferencias MP.
-            $slotId = $bookingSlotsModel->createSlot($this->buildSlotData($items[0], 'pending'));
+            $slotId = $bookingSlotsModel->createSlot($this->buildSlotData($items[0], $venuePayment ? 'confirmed' : 'pending'));
             if (!$slotId) {
                 return $this->response->setJSON($this->setResponse(409, true, null, 'El horario ya fue tomado por otra reserva. Actualiza e intenta nuevamente.'));
             }
@@ -1449,14 +1461,14 @@ class MercadoPago extends BaseController
                 'discount_percentage' => $bookingArr['discount_percentage'],
                 'discount_amount' => $bookingArr['discount_amount'],
                 'payment' => 0,
-                'approved' => 0,
+                'approved' => $venuePayment ? 1 : 0,
                 'total' => $bookingArr['total'] ?? 0,
                 'parcial' => $bookingArr['parcial'] ?? 0,
                 'reservation_rate' => $bookingArr['reservation_rate'] ?? null,
                 'diference' => $bookingArr['total'] ?? 0,
                 'reservation' => 0,
                 'total_payment' => 0,
-                'payment_method' => 'Mercado Pago',
+                'payment_method' => $venuePayment ? 'En cancha' : 'Mercado Pago',
                 'id_preference_parcial' => '',
                 'id_preference_total' => '',
                 'use_offer' => $bookingArr['use_offer'] ?? 0,
@@ -1484,7 +1496,7 @@ class MercadoPago extends BaseController
             if (count($items) > 1) {
                 $additional = $items[1];
                 $additionalQuote = $bookingQuote['items'][1] ?? null;
-                $additionalSlotId = $bookingSlotsModel->createSlot($this->buildSlotData($additional, 'pending'));
+                $additionalSlotId = $bookingSlotsModel->createSlot($this->buildSlotData($additional, $venuePayment ? 'confirmed' : 'pending'));
                 if (!$additionalSlotId) {
                     $this->releaseBookingSlot($bookingSlotsModel, (int) $slotId);
                     $bookingsModel->delete($bookingId);
@@ -1507,14 +1519,14 @@ class MercadoPago extends BaseController
                     'discount_percentage' => !empty($additionalOffer['applicable']) ? (float) ($additionalOffer['value'] ?? 0) : 0,
                     'discount_amount' => (float) ($additionalQuote['discount_amount'] ?? 0),
                     'payment' => 0,
-                    'approved' => 0,
+                    'approved' => $venuePayment ? 1 : 0,
                     'total' => (float) ($additionalQuote['final_amount'] ?? 0),
                     'parcial' => 0,
                     'reservation_rate' => $rate,
                     'diference' => 0,
                     'reservation' => 0,
                     'total_payment' => 0,
-                    'payment_method' => 'Mercado Pago',
+                    'payment_method' => $venuePayment ? 'En cancha' : 'Mercado Pago',
                     'id_preference_parcial' => '',
                     'id_preference_total' => '',
                     'use_offer' => !empty($additionalOffer['applicable']) ? 1 : 0,
@@ -1540,13 +1552,13 @@ class MercadoPago extends BaseController
                 $bookingArr['additionalBookingId'] = $additionalBookingId;
             }
 
-            if ($testMode) {
+            if ($testMode || $venuePayment) {
                 $confirmedData = [
                     'approved' => 1,
                     'payment' => 0,
                     'reservation' => 0,
                     'total_payment' => 0,
-                    'payment_method' => 'Modo prueba',
+                    'payment_method' => $venuePayment ? 'En cancha' : 'Modo prueba',
                     'mp' => 0,
                 ];
                 $bookingsModel->update($bookingId, $confirmedData);
@@ -1560,7 +1572,10 @@ class MercadoPago extends BaseController
                 $this->updatePlayerProfileFromBooking($bookingArr);
                 if ($matchOptions && (int) session()->get('player_id') > 0) (new \App\Libraries\PlayerMatchPublicationService())->queue((int) $bookingId, (int) session()->get('player_id'), $matchOptions);
                 (new \App\Libraries\PlayerMatchPublicationService())->publishIfEligible((int) $bookingId);
-                return $this->response->setJSON($this->setResponse(null, null, ['bookingId' => $bookingId, 'testMode' => true], 'Reserva confirmada en modo prueba.'));
+                // Las reservas confirmadas sin Mercado Pago también deben
+                // avisar a los destinatarios internos configurados.
+                $this->sendBookingEmail((int) $bookingId);
+                return $this->response->setJSON($this->setResponse(null, null, ['bookingId' => $bookingId, 'testMode' => $testMode, 'venuePayment' => $venuePayment], $venuePayment ? 'Reserva confirmada. Cada jugador abona su parte en la cancha.' : 'Reserva confirmada en modo prueba.'));
             }
 
             $mp = new MercadoPagoLibrary();

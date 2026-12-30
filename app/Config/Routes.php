@@ -45,6 +45,7 @@ $routes->group('app', function ($routes) {
     $routes->get('logout', 'PlayerPortal::logout');
     $routes->group('', ['filter' => 'playerAuth'], function ($routes) {
         $routes->get('perfil', 'PlayerPortal::profile');
+        $routes->get('ranking', 'PlayerPortal::ranking');
         $routes->post('perfil', 'PlayerPortal::updateProfile', ['filter' => 'csrf']);
         $routes->get('reservas', 'PlayerBookings::index');
         $routes->get('mis-reservas', 'PlayerBookings::index');
@@ -56,6 +57,10 @@ $routes->group('app', function ($routes) {
         $routes->get('partidos', 'PlayerMatches::index');
         $routes->get('partidos/crear', 'PlayerMatches::create');
         $routes->get('partidos/detalle/(:num)', 'PlayerMatches::detail/$1');
+        $routes->get('partidos/(:num)/chat', 'PlayerMatches::chat/$1');
+        $routes->post('partidos/(:num)/chat', 'PlayerMatches::sendChatMessage/$1', ['filter' => 'csrf']);
+        $routes->post('partidos/(:num)/chat/(:num)/fijar', 'PlayerMatches::pinChatMessage/$1/$2', ['filter' => 'csrf']);
+        $routes->post('partidos/(:num)/chat/(:num)/desfijar', 'PlayerMatches::unpinChatMessage/$1/$2', ['filter' => 'csrf']);
         $routes->get('jugadores/(:num)', 'PlayerMatches::publicProfile/$1');
         $routes->get('mis-partidos', 'PlayerMatches::mine');
         $routes->get('notificaciones/leer/(:num)', 'PlayerNotifications::read/$1');
@@ -65,6 +70,7 @@ $routes->group('app', function ($routes) {
         $routes->post('partidos/(:num)/pago/crear', 'PlayerMatches::createParticipantPayment/$1', ['filter' => 'csrf']);
         $routes->post('partidos/(:num)/solicitud/cancelar', 'PlayerMatches::cancelRequest/$1', ['filter' => 'csrf']);
         $routes->post('partidos/solicitudes/(:num)/(:alpha)', 'PlayerMatches::decide/$1/$2', ['filter' => 'csrf']);
+        $routes->post('partidos/(:num)/confirmar-completitud', 'PlayerMatches::confirmCompletion/$1', ['filter' => 'csrf']);
         $routes->post('partidos/(:num)/(:alpha)', 'PlayerMatches::close/$1/$2', ['filter' => 'csrf']);
         $routes->post('partidos/(:num)/retirarse', 'PlayerMatches::leave/$1', ['filter' => 'csrf']);
     });
@@ -129,6 +135,7 @@ $routes->group('', ['filter' => 'auth'], function ($routes) {
     $routes->post('configMp', 'Superadmin::configMp');
     $routes->get('abmAdmin', 'Superadmin::index');
     $routes->get('admin/portal', 'PlayerPortalAdmin::index');
+    $routes->get('admin/portal/jugadores/listado', 'PlayerPortalAdmin::playerDirectoryJson');
     $routes->get('admin/portal/servicios/(:num)', 'PlayerPortalAdmin::serviceSettings/$1');
     $routes->get('admin/portal/servicios/(:num)/canchas/(:num)', 'PlayerPortalAdmin::fieldSettings/$1/$2');
     $routes->post('admin/portal/servicios/(:num)/franjas/guardar', 'PlayerPortalAdmin::saveServicePriceWindow/$1', ['filter' => 'csrf']);
@@ -141,16 +148,32 @@ $routes->group('', ['filter' => 'auth'], function ($routes) {
     $routes->post('admin/portal/configuracion/servicios/(:num)', 'PlayerPortalAdmin::saveServiceSettings/$1', ['filter' => 'csrf']);
     $routes->post('admin/portal/servicios/(:num)/canchas/(:num)/guardar', 'PlayerPortalAdmin::saveFieldSettings/$1/$2', ['filter' => 'csrf']);
     $routes->post('admin/portal/notificaciones/reintentar', 'PlayerPortalAdmin::retryMatchNotifications', ['filter' => 'csrf']);
+    $routes->post('admin/portal/devoluciones/reintentar', 'PlayerPortalAdmin::retryMatchRefunds', ['filter' => 'csrf']);
     $routes->post('admin/portal/jugadores/(:num)/guardar', 'PlayerPortalAdmin::updatePlayer/$1', ['filter' => 'csrf']);
     $routes->post('admin/portal/jugadores/(:num)/estado', 'PlayerPortalAdmin::togglePlayer/$1', ['filter' => 'csrf']);
     $routes->post('admin/portal/jugadores/(:num)/verificar-email', 'PlayerPortalAdmin::verifyPlayerEmail/$1', ['filter' => 'csrf']);
+    $routes->get('admin/portal/jugadores/(:num)/reputacion', 'PlayerPortalAdmin::playerReputation/$1');
+    $routes->post('admin/portal/jugadores/(:num)/reputacion/ajustar', 'PlayerPortalAdmin::adjustPlayerReputation/$1', ['filter' => 'csrf']);
     $routes->post('admin/portal/descuentos/guardar', 'PlayerPortalAdmin::saveDiscount', ['filter' => 'csrf']);
     $routes->post('admin/portal/descuentos/(:num)/estado', 'PlayerPortalAdmin::toggleDiscount/$1', ['filter' => 'csrf']);
+    $routes->post('admin/portal/reservas/(:num)/partido', 'PlayerPortalAdmin::createMatchFromBooking/$1', ['filter' => 'csrf']);
+    $routes->get('admin/portal/reservas/(:num)/jugadores', 'PlayerPortalAdmin::manageBookingPlayers/$1');
     $routes->post('admin/portal/solicitudes/(:num)/(:alpha)', 'PlayerPortalAdmin::matchDecision/$1/$2', ['filter' => 'csrf']);
     $routes->post('admin/portal/partidos/(:num)/participantes/agregar', 'PlayerPortalAdmin::addParticipant/$1', ['filter' => 'csrf']);
     $routes->post('admin/portal/partidos/(:num)/participantes/(:num)/quitar', 'PlayerPortalAdmin::removeParticipant/$1/$2', ['filter' => 'csrf']);
     $routes->post('admin/portal/partidos/(:num)/estado', 'PlayerPortalAdmin::toggleMatch/$1', ['filter' => 'csrf']);
+    $routes->post('admin/portal/partidos/(:num)/mantener', 'PlayerPortalAdmin::keepMatchManually/$1', ['filter' => 'csrf']);
+    $routes->post('admin/portal/partidos/(:num)/cancelar', 'PlayerPortalAdmin::cancelMatchAutomatically/$1', ['filter' => 'csrf']);
+    $routes->get('admin/portal/partidos/(:num)/asistencia', 'PlayerPortalAdmin::attendance/$1');
+    $routes->post('admin/portal/partidos/(:num)/asistencia', 'PlayerPortalAdmin::saveAttendance/$1', ['filter' => 'csrf']);
+    $routes->get('admin/portal/partidos/(:num)/chat', 'PlayerPortalAdmin::matchChat/$1');
+    $routes->get('admin/portal/partidos/(:num)/chat/json', 'PlayerPortalAdmin::matchChatJson/$1');
+    $routes->post('admin/portal/partidos/(:num)/chat', 'PlayerPortalAdmin::sendMatchChat/$1', ['filter' => 'csrf']);
+    $routes->post('admin/portal/partidos/(:num)/chat/(:num)/fijar', 'PlayerPortalAdmin::pinChatMessage/$1/$2', ['filter' => 'csrf']);
+    $routes->post('admin/portal/partidos/(:num)/chat/(:num)/desfijar', 'PlayerPortalAdmin::unpinChatMessage/$1/$2', ['filter' => 'csrf']);
+    $routes->post('admin/portal/partidos/(:num)/chat/(:num)/eliminar', 'PlayerPortalAdmin::deleteChatMessage/$1/$2', ['filter' => 'csrf']);
     $routes->get('admin/portal/partidos/(:num)/pagos', 'PlayerPortalAdmin::participantPayments/$1');
+    $routes->get('admin/portal/partidos/crear', 'PlayerPortalAdmin::createMatch');
     $routes->post('admin/portal/partidos/(:num)/pagos/(:num)', 'PlayerPortalAdmin::recordParticipantPayment/$1/$2', ['filter' => 'csrf']);
     $routes->get('admin/carrusel', 'PlayerCarouselAdmin::index');
     $routes->post('admin/carrusel/subir', 'PlayerCarouselAdmin::upload', ['filter' => 'csrf']);

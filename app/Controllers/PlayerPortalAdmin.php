@@ -5,6 +5,7 @@ namespace App\Controllers;
 use App\Libraries\PlayerNotificationService;
 use App\Libraries\PlayerPortalSettings;
 use App\Models\AdminLogsModel;
+use App\Models\ConfigModel;
 use App\Models\PlayerAccountDiscountsModel;
 use App\Models\PlayerAccountsModel;
 use App\Models\PlayerMatchParticipantsModel;
@@ -14,6 +15,7 @@ use App\Models\ServicesModel;
 use App\Models\ServicePricesModel;
 use App\Models\ServicePriceWindowsModel;
 use App\Models\FieldsModel;
+use App\Models\LocalitiesModel;
 use App\Models\TimeModel;
 
 class PlayerPortalAdmin extends BaseController
@@ -66,8 +68,36 @@ class PlayerPortalAdmin extends BaseController
         if ($redirect = $this->guardSuperadmin()) return $redirect;
         $section = (string) ($this->request->getGet('section') ?: 'resumen');
         if ($section === 'servicios') return view('player_portal_admin/services', ['services' => $this->portalServicesCatalog(), 'search' => (string) ($this->request->getGet('buscar') ?? ''), 'status' => (string) ($this->request->getGet('estado') ?? ''), 'nocturnalTime' => (new TimeModel())->first()['nocturnal_time'] ?? null]);
-        if ($section === 'configuracion') return view('player_portal_admin/settings', ['section' => $section, 'testMode' => (new PlayerPortalSettings())->isTestMode(), 'settings' => $this->matchSettings(), 'services' => $this->portalServices(), 'nocturnalTime' => (new TimeModel())->first()['nocturnal_time'] ?? null]);
-        return view('player_portal_admin/index', ['section' => $section, 'search' => (string) ($this->request->getGet('buscar') ?? ''), 'testMode' => (new PlayerPortalSettings())->isTestMode(), 'stats' => $this->stats(), 'players' => $section === 'jugadores' ? $this->players() : [], 'bookings' => $section === 'reservas' ? $this->portalBookings() : [], 'matches' => $section === 'partidos' ? $this->matches() : [], 'services' => $this->services(), 'discounts' => $section === 'descuentos' ? $this->discounts() : []]);
+        if ($section === 'reputacion') return view('player_portal_admin/reputation_index', ['section' => $section, 'ranking' => (new \App\Libraries\PlayerReputationService())->ranking(), 'reputation' => new \App\Libraries\PlayerReputationService()]);
+        if ($section === 'asistencias') return view('player_portal_admin/attendance_index', ['section' => $section, 'matches' => $this->matches()]);
+        if ($section === 'devoluciones') return view('player_portal_admin/refunds', ['section' => $section, 'refunds' => (new \App\Libraries\PlayerMatchRefundService())->pendingForAdmin()]);
+        if ($section === 'configuracion') { $reputation = new \App\Libraries\PlayerReputationService(); return view('player_portal_admin/settings', ['section' => $section, 'testMode' => (new PlayerPortalSettings())->isTestMode(), 'settings' => $this->matchSettings(), 'autoManagementSettings' => (new \App\Libraries\PlayerMatchAutoManagementService())->generalSettings(), 'emailSettings' => $this->portalEmailSettings(), 'services' => $this->portalSportServices(), 'nocturnalTime' => (new TimeModel())->first()['nocturnal_time'] ?? null, 'reputationSettings' => $reputation->settings(), 'reputationLevels' => $reputation->levels()]); }
+        return view('player_portal_admin/index', ['section' => $section, 'search' => (string) ($this->request->getGet('buscar') ?? ''), 'testMode' => (new PlayerPortalSettings())->isTestMode(), 'stats' => $this->stats(), 'players' => $section === 'jugadores' ? $this->players() : [], 'playerDirectory' => in_array($section, ['partidos', 'reservas'], true) ? $this->playerDirectory() : [], 'matchSettings' => $section === 'reservas' ? $this->matchSettings() : [], 'bookings' => $section === 'reservas' ? $this->portalBookings() : [], 'matches' => $section === 'partidos' ? $this->matches() : [], 'services' => $this->services(), 'discounts' => $section === 'descuentos' ? $this->discounts() : []]);
+    }
+
+    public function playerDirectoryJson()
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+
+        $search = trim((string) $this->request->getGet('search'));
+        $builder = $this->db()->table('player_accounts')
+            ->select('id, first_name, last_name, email, phone, status')
+            ->orderBy('first_name', 'ASC')
+            ->orderBy('last_name', 'ASC');
+
+        if ($search !== '') {
+            $builder->groupStart()
+                ->like('first_name', $search)
+                ->orLike('last_name', $search)
+                ->orLike('email', $search)
+                ->orLike('phone', $search)
+                ->groupEnd();
+        }
+
+        return $this->response->setJSON([
+            'error' => false,
+            'data' => $builder->get(100)->getResultArray(),
+        ]);
     }
 
     private function stats(): array
@@ -86,15 +116,27 @@ class PlayerPortalAdmin extends BaseController
         if ($search !== '') $b->groupStart()->like('first_name', $search)->orLike('last_name', $search)->orLike('email', $search)->orLike('phone', $search)->groupEnd(); return $b->get(100)->getResultArray();
     }
 
+    private function playerDirectory(): array
+    {
+        if (! $this->db()->tableExists('player_accounts')) return [];
+        return $this->db()->table('player_accounts')
+            ->select('id, first_name, last_name, email, phone')
+            ->where('status', 'active')
+            ->orderBy('first_name', 'ASC')
+            ->orderBy('last_name', 'ASC')
+            ->get(500)->getResultArray();
+    }
+
     private function portalBookings(): array
     {
-        return $this->db()->table('player_booking_links l')->select('l.booking_id, l.player_id, l.created_at AS linked_at, p.first_name, p.last_name, p.email, b.date, b.time_from, b.time_until, b.total, b.original_total, b.discount_amount, b.payment, b.diference, b.payment_method, b.annulled, f.name AS field_name, s.name AS service_name')->join('player_accounts p', 'p.id = l.player_id')->join('bookings b', 'b.id = l.booking_id')->join('fields f', 'f.id = b.id_field', 'left')->join('services s', 's.code = f.service_type', 'left')->orderBy('b.date', 'DESC')->orderBy('b.time_from', 'DESC')->get(150)->getResultArray();
+        return $this->db()->table('bookings b')->select('b.id AS booking_id, l.player_id, l.created_at AS linked_at, p.first_name, p.last_name, p.email, b.date, b.time_from, b.time_until, b.total, b.original_total, b.discount_amount, b.payment, b.diference, b.payment_method, b.annulled, f.name AS field_name, s.name AS service_name, s.is_sport, pm.id AS match_id')->join('player_booking_links l', 'l.booking_id = b.id', 'left')->join('player_accounts p', 'p.id = l.player_id', 'left')->join('fields f', 'f.id = b.id_field', 'left')->join('services s', 's.code = f.service_type', 'left')->join('player_matches pm', "pm.booking_id = b.id AND pm.status IN ('open', 'closed')", 'left', false)->groupStart()->where('l.booking_id IS NOT NULL', null, false)->orWhere('b.created_by_type', 'ADMINISTRADOR')->groupEnd()->orderBy('b.date', 'DESC')->orderBy('b.time_from', 'DESC')->get(150)->getResultArray();
     }
 
     private function matches(): array
     {
         $rows = $this->db()->table('player_matches m')->select("m.*, b.date, b.time_from, b.time_until, b.annulled, f.name AS field_name, s.name AS service_name, p.first_name, p.last_name, (SELECT COUNT(*) FROM player_match_requests r WHERE r.match_id = m.id AND r.status = 'pending') AS pending_requests")->join('bookings b', 'b.id = m.booking_id')->join('fields f', 'f.id = b.id_field', 'left')->join('services s', 's.code = f.service_type', 'left')->join('player_accounts p', 'p.id = m.organizer_player_id', 'left')->orderBy('b.date', 'DESC')->get(150)->getResultArray();
         foreach ($rows as &$row) {
+            $row['auto_snapshot'] = (new \App\Libraries\PlayerMatchAutoManagementService())->snapshot((int) $row['id']);
             $row['pending_rows'] = $this->db()->table('player_match_requests r')->select('r.id, a.first_name, a.last_name, a.email')->join('player_accounts a', 'a.id = r.player_id')->where('r.match_id', $row['id'])->where('r.status', 'pending')->get()->getResultArray();
             $row['participant_rows'] = $this->db()->table('player_match_participants p')->select('p.id, p.role, p.player_id, a.first_name, a.last_name, a.email')->join('player_accounts a', 'a.id = p.player_id')->where('p.match_id', $row['id'])->where('p.status', 'confirmed')->get()->getResultArray();
         }
@@ -119,6 +161,10 @@ class PlayerPortalAdmin extends BaseController
             $service['current_price'] = $this->db()->tableExists('service_prices') ? $prices->getActiveForService((int) $service['id']) : null;
         }
         return $services;
+    }
+    private function portalSportServices(): array
+    {
+        return array_values(array_filter($this->portalServices(), static fn (array $service): bool => (int) ($service['is_sport'] ?? 0) === 1));
     }
     public function serviceSettings(int $serviceId)
     {
@@ -231,6 +277,29 @@ class PlayerPortalAdmin extends BaseController
     }
     private function discounts(): array { return ! $this->db()->tableExists('player_account_discounts') ? [] : $this->db()->table('player_account_discounts d')->select('d.*, p.first_name, p.last_name, p.email')->join('player_accounts p', 'p.id = d.player_id')->orderBy('d.active', 'DESC')->orderBy('d.created_at', 'DESC')->get(150)->getResultArray(); }
     private function matchSettings(): array { return $this->db()->table('player_match_settings')->where('id', 1)->get()->getRowArray() ?: ['allow_auto_join' => 1, 'allow_approval' => 1, 'min_players' => 2, 'max_players' => 30, 'allow_leave' => 1, 'leave_hours_limit' => null, 'allow_free_join' => 1, 'allow_paid_join' => 0, 'organizer_choose_payment' => 0, 'payment_mode_organizer_deposit' => 1, 'payment_mode_split' => 0, 'payment_mode_venue' => 0, 'participant_payment_expiry_hours' => 24, 'favorite_notifications_enabled' => 1, 'search_players_in_reservation' => 1]; }
+    private function portalEmailSettings(): array
+    {
+        $model = new ConfigModel();
+        $defaults = [
+            'email_reservas' => '',
+            'email_reservas_asunto' => 'Reserva: {cliente}',
+            'email_jugadores_reserva_asunto' => 'Nuevo partido de tu deporte favorito · La Barca',
+            'email_jugadores_reserva_mensaje' => 'Se publicó un partido de {deporte} el {fecha}, de {horario}, en {cancha}. Quedan {cupos} cupos. {pago}',
+        ];
+        foreach ($defaults as $key => $default) {
+            $row = $model->where('clave', $key)->first();
+            $defaults[$key] = (string) ($row['valor'] ?? $default);
+        }
+        return $defaults;
+    }
+
+    private function savePortalEmailSetting(string $key, string $value): void
+    {
+        $model = new ConfigModel();
+        $row = $model->where('clave', $key)->first();
+        if ($row) $model->update((int) $row['id'], ['valor' => $value]);
+        else $model->insert(['clave' => $key, 'valor' => $value]);
+    }
     private function updateMatchSettings(array $data): bool
     {
         if (!$this->db()->tableExists('player_match_settings')) {
@@ -257,9 +326,34 @@ class PlayerPortalAdmin extends BaseController
         $submittedNocturnalTime = substr(trim((string) $this->request->getPost('nocturnal_time')), 0, 5);
         if ($submittedNocturnalTime !== '' && ! preg_match('/^(?:[01]\\d|2[0-3]):00$/', $submittedNocturnalTime)) return $this->back('configuracion', 'danger', 'El horario nocturno no es válido. Usá una hora exacta, por ejemplo 19:00.');
         (new PlayerPortalSettings())->setTestMode((bool) $this->request->getPost('test_mode'));
+        foreach (['email_reservas', 'email_reservas_asunto', 'email_jugadores_reserva_asunto', 'email_jugadores_reserva_mensaje'] as $emailKey) {
+            if ($this->request->getPost($emailKey) !== null) {
+                $value = trim((string) $this->request->getPost($emailKey));
+                if ($emailKey === 'email_reservas') {
+                    $emails = preg_split('/[,;\s]+/', $value) ?: [];
+                    $emails = array_values(array_unique(array_filter(array_map(static fn ($email) => filter_var(trim((string) $email), FILTER_VALIDATE_EMAIL) ?: null, $emails))));
+                    $value = implode(', ', $emails);
+                }
+                $this->savePortalEmailSetting($emailKey, $value);
+            }
+        }
         $min = max(2, (int) $this->request->getPost('min_players')); $max = max($min, (int) $this->request->getPost('max_players'));
-        $data = ['allow_auto_join' => $this->request->getPost('allow_auto_join') ? 1 : 0, 'allow_approval' => $this->request->getPost('allow_approval') ? 1 : 0, 'min_players' => $min, 'max_players' => $max, 'allow_leave' => $this->request->getPost('allow_leave') ? 1 : 0, 'leave_hours_limit' => $this->request->getPost('leave_hours_limit') === '' ? null : max(0, (int) $this->request->getPost('leave_hours_limit')), 'allow_free_join' => $this->request->getPost('allow_free_join') ? 1 : 0, 'allow_paid_join' => $this->request->getPost('allow_paid_join') ? 1 : 0, 'organizer_choose_payment' => $this->request->getPost('organizer_choose_payment') ? 1 : 0, 'payment_mode_organizer_deposit' => $this->request->getPost('payment_mode_organizer_deposit') ? 1 : 0, 'payment_mode_split' => $this->request->getPost('payment_mode_split') ? 1 : 0, 'payment_mode_venue' => $this->request->getPost('payment_mode_venue') ? 1 : 0, 'participant_payment_expiry_hours' => max(1, (int) ($this->request->getPost('participant_payment_expiry_hours') ?: 24)), 'favorite_notifications_enabled' => $this->request->getPost('favorite_notifications_enabled') ? 1 : 0, 'search_players_in_reservation' => $this->request->getPost('search_players_in_reservation') ? 1 : 0, 'updated_at' => date('Y-m-d H:i:s')];
+        $autoWarningMinutes = max(1, (int) ($this->request->getPost('auto_cancel_warning_minutes') ?: 120));
+        $autoDeadlineMinutes = max(1, (int) ($this->request->getPost('auto_cancel_deadline_minutes') ?: 60));
+        if ($autoDeadlineMinutes >= $autoWarningMinutes) return $this->back('configuracion', 'danger', 'El aviso preventivo debe ocurrir antes que la cancelación definitiva.');
+        $autoTolerance = max(0, (int) ($this->request->getPost('auto_cancel_missing_tolerance') ?: 0));
+        $autoMaxIncomplete = max(1, (int) ($this->request->getPost('auto_cancel_max_incomplete_per_organizer') ?: 1));
+        $data = ['allow_auto_join' => $this->request->getPost('allow_auto_join') ? 1 : 0, 'allow_approval' => $this->request->getPost('allow_approval') ? 1 : 0, 'min_players' => $min, 'max_players' => $max, 'allow_leave' => $this->request->getPost('allow_leave') ? 1 : 0, 'leave_hours_limit' => $this->request->getPost('leave_hours_limit') === '' ? null : max(0, (int) $this->request->getPost('leave_hours_limit')), 'allow_free_join' => $this->request->getPost('allow_free_join') ? 1 : 0, 'allow_paid_join' => $this->request->getPost('allow_paid_join') ? 1 : 0, 'organizer_choose_payment' => $this->request->getPost('organizer_choose_payment') ? 1 : 0, 'payment_mode_organizer_deposit' => $this->request->getPost('payment_mode_organizer_deposit') ? 1 : 0, 'payment_mode_split' => $this->request->getPost('payment_mode_split') ? 1 : 0, 'payment_mode_venue' => $this->request->getPost('payment_mode_venue') ? 1 : 0, 'participant_payment_expiry_hours' => max(1, (int) ($this->request->getPost('participant_payment_expiry_hours') ?: 24)), 'favorite_notifications_enabled' => $this->request->getPost('favorite_notifications_enabled') ? 1 : 0, 'search_players_in_reservation' => $this->request->getPost('search_players_in_reservation') ? 1 : 0, 'auto_cancel_enabled' => $this->request->getPost('auto_cancel_enabled') ? 1 : 0, 'auto_cancel_warning_minutes' => $autoWarningMinutes, 'auto_cancel_deadline_minutes' => $autoDeadlineMinutes, 'auto_cancel_missing_tolerance' => $autoTolerance, 'auto_cancel_max_incomplete_per_organizer' => $autoMaxIncomplete, 'auto_cancel_allow_organizer_confirmation' => $this->request->getPost('auto_cancel_allow_organizer_confirmation') ? 1 : 0, 'auto_cancel_send_warning_email' => $this->request->getPost('auto_cancel_send_warning_email') ? 1 : 0, 'auto_cancel_send_cancellation_email' => $this->request->getPost('auto_cancel_send_cancellation_email') ? 1 : 0, 'auto_cancel_send_completion_email' => $this->request->getPost('auto_cancel_send_completion_email') ? 1 : 0, 'updated_at' => date('Y-m-d H:i:s')];
         if (!$this->updateMatchSettings($data)) return $this->back('configuracion', 'danger', 'No se pudo guardar la configuración. Verificá que las migraciones del portal estén aplicadas.');
+        $serviceOverridesResult = $this->saveAutoManagementServiceOverrides();
+        if (! $serviceOverridesResult['ok']) return $this->back('configuracion', 'danger', $serviceOverridesResult['message']);
+        $reputation = new \App\Libraries\PlayerReputationService();
+        $reputationResult = $reputation->saveConfiguration($this->request->getPost());
+        if (! $reputationResult['ok']) return $this->back('configuracion', 'danger', $reputationResult['message']);
+        if ($this->request->getPost('reputation_level_name') !== null) {
+            $levelsResult = $reputation->saveLevels((array) $this->request->getPost('reputation_level_name'), (array) $this->request->getPost('reputation_level_min'), (array) $this->request->getPost('reputation_level_max'), (array) $this->request->getPost('reputation_level_color'));
+            if (! $levelsResult['ok']) return $this->back('configuracion', 'danger', $levelsResult['message']);
+        }
         $nocturnalTime = substr(trim((string) $this->request->getPost('nocturnal_time')), 0, 5);
         if ($nocturnalTime !== '' && ! preg_match('/^(?:[01]\\d|2[0-3]):00$/', $nocturnalTime)) return $this->back('configuracion', 'danger', 'El horario nocturno debe indicar una hora válida, por ejemplo 19:00.');
         if ($nocturnalTime !== '') {
@@ -270,10 +364,50 @@ class PlayerPortalAdmin extends BaseController
         return $this->back('configuracion', 'success', 'Configuración del portal actualizada.');
     }
 
+    private function saveAutoManagementServiceOverrides(): array
+    {
+        if (! $this->db()->tableExists('player_service_match_settings')) return ['ok' => true];
+        $serviceIds = (array) $this->request->getPost('auto_service_id');
+        if ($serviceIds === []) return ['ok' => true];
+        $fields = ['auto_cancel_enabled', 'auto_cancel_warning_minutes', 'auto_cancel_deadline_minutes', 'auto_cancel_missing_tolerance', 'auto_cancel_max_incomplete_per_organizer', 'auto_cancel_allow_organizer_confirmation', 'auto_cancel_send_warning_email', 'auto_cancel_send_cancellation_email', 'auto_cancel_send_completion_email'];
+        $arrays = [];
+        foreach ($fields as $field) $arrays[$field] = (array) $this->request->getPost('auto_service_' . $field);
+        foreach ($serviceIds as $index => $rawServiceId) {
+            $serviceId = (int) $rawServiceId;
+            if ($serviceId <= 0) continue;
+            $warning = trim((string) ($arrays['auto_cancel_warning_minutes'][$index] ?? ''));
+            $deadline = trim((string) ($arrays['auto_cancel_deadline_minutes'][$index] ?? ''));
+            if (($warning === '') !== ($deadline === '')) return ['ok' => false, 'message' => 'Completá juntos el aviso y la cancelación de cada servicio, o dejalos vacíos para usar la configuración general.'];
+            if ($warning !== '' && ((int) $deadline >= (int) $warning || (int) $deadline < 1)) return ['ok' => false, 'message' => 'La configuración por servicio debe avisar antes de la cancelación definitiva.'];
+            $data = [];
+            foreach ($fields as $field) {
+                $raw = $arrays[$field][$index] ?? '';
+                $isBoolean = $field === 'auto_cancel_enabled' || strpos($field, 'send_') !== false || $field === 'auto_cancel_allow_organizer_confirmation';
+                $data[$field] = $warning === '' ? null : ($isBoolean ? (array_key_exists($index, $arrays[$field]) ? ($raw !== '' ? 1 : 0) : null) : max(0, (int) $raw));
+            }
+            if ($warning !== '') {
+                $data['auto_cancel_warning_minutes'] = max(1, (int) $warning);
+                $data['auto_cancel_deadline_minutes'] = max(1, (int) $deadline);
+                $data['auto_cancel_missing_tolerance'] = max(0, (int) ($arrays['auto_cancel_missing_tolerance'][$index] ?? 0));
+                $data['auto_cancel_max_incomplete_per_organizer'] = max(1, (int) ($arrays['auto_cancel_max_incomplete_per_organizer'][$index] ?? 1));
+            }
+            $data['updated_at'] = date('Y-m-d H:i:s');
+            $this->db()->table('player_service_match_settings')->where('service_id', $serviceId)->update($data);
+        }
+        return ['ok' => true];
+    }
+
     public function paymentSettings()
     {
         if ($redirect = $this->guardSuperadmin()) return $redirect;
         return view('player_portal_admin/payment_settings', ['settings' => $this->matchSettings(), 'testMode' => (new PlayerPortalSettings())->isTestMode()]);
+    }
+
+    public function retryMatchRefunds()
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $result = (new \App\Libraries\PlayerMatchRefundService())->processPending(100);
+        return redirect()->to(base_url('admin/portal?section=devoluciones'))->with('msg', ['type' => $result['failed'] > 0 ? 'warning' : 'success', 'body' => (int) $result['refunded'] . ' devoluciones confirmadas.' . ($result['failed'] > 0 ? ' Algunas siguen pendientes para revisión.' : '')]);
     }
 
     public function savePaymentSettings()
@@ -472,20 +606,189 @@ class PlayerPortalAdmin extends BaseController
 
     public function matchDecision(int $requestId, string $decision)
     {
-        if ($redirect = $this->guardSuperadmin()) return $redirect; $requests = new PlayerMatchRequestsModel(); $request = $requests->find($requestId); if (! $request || $request['status'] !== 'pending') return $this->back('partidos', 'danger', 'La solicitud ya fue procesada.'); $match = (new PlayerMatchesModel())->find((int) $request['match_id']); if (! $match) return $this->back('partidos', 'danger', 'No encontramos el partido.'); $db = $this->db(); $now = date('Y-m-d H:i:s'); $db->transStart();
+        if ($redirect = $this->guardSuperadmin()) return $redirect; $requests = new PlayerMatchRequestsModel(); $request = $requests->find($requestId); if (! $request || $request['status'] !== 'pending') return $this->back('partidos', 'danger', 'La solicitud ya fue procesada.'); $match = (new PlayerMatchesModel())->find((int) $request['match_id']); if (! $match) return $this->back('partidos', 'danger', 'No encontramos el partido.');
+        if ($decision === 'accept') {
+            $reputationError = (new \App\Libraries\PlayerReputationService())->joinRestriction((int) $request['player_id'], (string) ($match['payment_mode'] ?? ''));
+            if ($reputationError) return $this->back('partidos', 'danger', $reputationError);
+        }
+        $db = $this->db(); $now = date('Y-m-d H:i:s'); $db->transStart();
         if ($decision === 'accept') { $requiresPayment = ($match['payment_mode'] ?? '') === 'split'; $counter = $requiresPayment ? 'reserved_players' : 'confirmed_players'; $updated = $db->table('player_matches')->where('id', $match['id'])->where('status', 'open')->where('confirmed_players + reserved_players <', (int) $match['max_players'])->set($counter, $counter . ' + 1', false)->set('updated_at', $now)->update(); if (! $updated) { $db->transRollback(); return $this->back('partidos', 'danger', 'No quedan lugares disponibles.'); } (new PlayerMatchParticipantsModel())->insert(['match_id' => $match['id'], 'player_id' => $request['player_id'], 'role' => 'participant', 'status' => $requiresPayment ? 'payment_pending' : 'confirmed', 'created_at' => $now, 'updated_at' => $now]); $status = 'accepted'; } elseif ($decision === 'reject') { $status = 'rejected'; } else { $db->transRollback(); return $this->back('partidos', 'danger', 'Acción no válida.'); }
-        $requests->update($requestId, ['status' => $status, 'updated_at' => $now]); $db->transComplete(); if ($db->transStatus() === false) return $this->back('partidos', 'danger', 'No pudimos actualizar la solicitud.'); (new PlayerNotificationService())->create((int) $request['player_id'], 'admin_partido', $status === 'accepted' ? 'Solicitud aceptada' : 'Solicitud no aprobada', $status === 'accepted' ? 'El administrador aceptó tu incorporación al partido.' : 'El administrador rechazó tu solicitud para el partido.', 'app/partidos/detalle/' . (int) $match['id']); $this->logAction($status === 'accepted' ? 'aceptar_solicitud_partido' : 'rechazar_solicitud_partido', 'player_match_request', $requestId, $request, ['status' => $status]); return $this->back('partidos', 'success', $status === 'accepted' ? 'Jugador incorporado al partido.' : 'Solicitud rechazada.');
+        $requests->update($requestId, ['status' => $status, 'updated_at' => $now]); $db->transComplete(); if ($db->transStatus() === false) return $this->back('partidos', 'danger', 'No pudimos actualizar la solicitud.');
+        $player = (new PlayerAccountsModel())->find((int) $request['player_id']);
+        (new PlayerNotificationService())->create((int) $request['player_id'], 'admin_partido', $status === 'accepted' ? 'Solicitud aceptada' : 'Solicitud no aprobada', $status === 'accepted' ? 'El administrador aceptó tu incorporación al partido.' : 'El administrador rechazó tu solicitud para el partido.', 'app/partidos/detalle/' . (int) $match['id']);
+        $emailSent = false;
+        if ($status === 'accepted' && $player) {
+            $matchForEmail = $this->matchForNotification((int) $match['id']);
+            $emailSent = $matchForEmail ? (new \App\Libraries\PlayerEmailService())->sendMatchInvitation($player, $matchForEmail) : false;
+            if (! $emailSent) log_message('error', 'Portal de jugadores: no se pudo enviar la invitación por email al jugador ID ' . (int) $request['player_id'] . '.');
+        }
+        $this->logAction($status === 'accepted' ? 'aceptar_solicitud_partido' : 'rechazar_solicitud_partido', 'player_match_request', $requestId, $request, ['status' => $status, 'email_sent' => $emailSent]);
+        return $this->back('partidos', $emailSent ? 'success' : ($status === 'accepted' ? 'warning' : 'success'), $status === 'accepted' ? ($emailSent ? 'Jugador incorporado y correo de invitación enviado.' : 'Jugador incorporado. No pudimos enviar el correo de invitación.') : 'Solicitud rechazada.');
+    }
+
+    public function manageBookingPlayers(int $bookingId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $booking = $this->db()->table('bookings b')
+            ->select('b.id AS booking_id, b.date, b.time_from, b.time_until, b.annulled, f.name AS field_name, s.name AS service_name, s.is_sport, m.id AS match_id, m.max_players, m.confirmed_players, m.reserved_players')
+            ->join('player_booking_links l', 'l.booking_id = b.id', 'left')
+            ->join('fields f', 'f.id = b.id_field', 'left')
+            ->join('services s', 's.code = f.service_type', 'left')
+            ->join('player_matches m', "m.booking_id = b.id AND m.status IN ('open', 'closed')", 'left', false)
+            ->where('b.id', $bookingId)->get()->getRowArray();
+        if (! $booking || (int) ($booking['is_sport'] ?? 0) !== 1 || empty($booking['match_id'])) return $this->back('reservas', 'danger', 'La reserva no tiene un partido disponible para gestionar.');
+        $participants = $this->db()->table('player_match_participants p')->select('p.id, p.player_id, p.role, p.status, a.first_name, a.last_name, a.email')->join('player_accounts a', 'a.id = p.player_id')->where('p.match_id', (int) $booking['match_id'])->whereIn('p.status', ['confirmed', 'payment_pending'])->get()->getResultArray();
+        return view('player_portal_admin/manage_match_players', ['booking' => $booking, 'participants' => $participants, 'playerDirectory' => $this->playerDirectory()]);
+    }
+
+    public function createMatch()
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $bookings = array_values(array_filter($this->portalBookings(), static function (array $booking): bool {
+            return (int) ($booking['is_sport'] ?? 0) === 1 && empty($booking['match_id']) && empty($booking['annulled']);
+        }));
+        $selectedBookingId = (int) $this->request->getGet('booking_id');
+        if ($selectedBookingId > 0 && ! array_filter($bookings, static fn (array $booking): bool => (int) $booking['booking_id'] === $selectedBookingId)) {
+            $directBooking = $this->db()->table('bookings b')->select('b.id AS booking_id, b.date, b.time_from, b.time_until, b.annulled, f.name AS field_name, s.name AS service_name, s.is_sport, NULL AS player_id, NULL AS first_name, NULL AS last_name, NULL AS email, 0 AS match_id')->join('fields f', 'f.id = b.id_field', 'left')->join('services s', 's.code = f.service_type', 'left')->where('b.id', $selectedBookingId)->where('b.annulled', 0)->get()->getRowArray();
+            if ($directBooking && (int) ($directBooking['is_sport'] ?? 0) === 1) $bookings[] = $directBooking;
+        }
+        return view('player_portal_admin/create_match', [
+            'bookings' => $bookings,
+            'settings' => $this->matchSettings(),
+            'fields' => (new FieldsModel())->getFields(),
+            'services' => (new ServicesModel())->getActiveServices(true),
+            'time' => (new TimeModel())->getOpeningTime(),
+            'localities' => (new LocalitiesModel())->orderBy('name', 'ASC')->findAll(),
+            'selectedBookingId' => (int) $this->request->getGet('booking_id'),
+        ]);
+    }
+
+    public function createMatchFromBooking(int $bookingId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+
+        $booking = $this->db()->table('bookings b')
+            ->select('b.*, l.player_id, p.first_name, p.last_name, p.email, f.name AS field_name, s.id AS service_id, s.name AS service_name, s.code AS service_code, s.is_sport')
+            ->join('player_booking_links l', 'l.booking_id = b.id', 'left')
+            ->join('player_accounts p', 'p.id = l.player_id', 'left')
+            ->join('fields f', 'f.id = b.id_field', 'left')
+            ->join('services s', 's.code = f.service_type', 'left')
+            ->where('b.id', $bookingId)->get()->getRowArray();
+        if (! $booking || (int) ($booking['is_sport'] ?? 0) !== 1 || ! empty($booking['annulled'])) return $this->back('reservas', 'danger', 'La reserva no está disponible para crear un partido.');
+        if ((new PlayerMatchesModel())->where('booking_id', $bookingId)->whereIn('status', ['open', 'closed'])->first()) return $this->back('reservas', 'info', 'Esta reserva ya tiene un partido creado.');
+
+        $settings = $this->matchSettings();
+        if (! empty($booking['player_id'])) {
+            $reputationError = (new \App\Libraries\PlayerReputationService())->joinRestriction((int) $booking['player_id'], \App\Libraries\PlayerMatchPaymentService::ORGANIZER_DEPOSIT);
+            if ($reputationError) return $this->back('reservas', 'danger', $reputationError);
+        }
+        $autoManagement = new \App\Libraries\PlayerMatchAutoManagementService();
+        $autoPublishMessage = null;
+        if (! empty($booking['player_id']) && ! $autoManagement->canPublish((int) $booking['player_id'], $autoPublishMessage)) return $this->back('reservas', 'danger', $autoPublishMessage ?: 'No se puede crear otro partido incompleto para este organizador.');
+        $serviceMatchSettings = $this->db()->tableExists('player_service_match_settings') ? ($this->db()->table('player_service_match_settings')->where('service_id', (int) ($booking['service_id'] ?? 0))->get()->getRowArray() ?: []) : [];
+        $maxPlayers = (int) $this->request->getPost('max_players');
+        if ($maxPlayers <= 0) $maxPlayers = max(2, (int) ($settings['max_players'] ?? 30));
+        $maxPlayers = min(max(2, $maxPlayers), max(2, (int) ($settings['max_players'] ?? 30)));
+        $joinMode = (string) $this->request->getPost('join_mode');
+        if (! in_array($joinMode, ['auto', 'approval'], true) || empty($settings['allow_' . $joinMode])) $joinMode = ! empty($settings['allow_approval']) ? 'approval' : 'auto';
+        $level = trim((string) $this->request->getPost('level'));
+        if (! in_array($level, ['', 'Inicial', 'Intermedio', 'Avanzado'], true)) $level = '';
+        $padelCategories = ['principiante', '8', '7', '6', '5', '4', '3', '2', '1', 'sin_categoria'];
+        $categoryMin = trim((string) $this->request->getPost('padel_category_min'));
+        $categoryMax = trim((string) $this->request->getPost('padel_category_max'));
+        if (! in_array($categoryMin, $padelCategories, true)) $categoryMin = '';
+        if (! in_array($categoryMax, $padelCategories, true)) $categoryMax = '';
+        $description = trim((string) $this->request->getPost('description'));
+        $now = date('Y-m-d H:i:s');
+        $db = $this->db();
+        $db->transStart();
+        $matchId = (new PlayerMatchesModel())->insert([
+            'booking_id' => $bookingId,
+            'organizer_player_id' => ! empty($booking['player_id']) ? (int) $booking['player_id'] : null,
+            'max_players' => $maxPlayers,
+            'confirmed_players' => ! empty($booking['player_id']) ? 1 : 0,
+            'max_starters' => $maxPlayers,
+            'confirmed_starters' => ! empty($booking['player_id']) ? 1 : 0,
+            'minimum_players' => max(2, min($maxPlayers, (int) ($serviceMatchSettings['default_starters'] ?? 2))),
+            'auto_cancel_state' => 'pending',
+            'max_substitutes' => 0,
+            'confirmed_substitutes' => 0,
+            'description' => $description !== '' ? $description : 'Partido creado por administración.',
+            'level' => $level !== '' ? $level : null,
+            'padel_category_min' => $categoryMin !== '' ? $categoryMin : null,
+            'padel_category_max' => $categoryMax !== '' ? $categoryMax : null,
+            'join_mode' => $joinMode,
+            'payment_mode' => 'organizer_deposit',
+            'payment_total' => (float) ($booking['total'] ?? 0),
+            'participant_share' => round((float) ($booking['total'] ?? 0) / $maxPlayers, 2),
+            'reserved_players' => 0,
+            'payment_policy' => 'La seña la abona el organizador.',
+            'status' => 'open',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        if (! empty($booking['player_id'])) (new PlayerMatchParticipantsModel())->insert(['match_id' => $matchId, 'player_id' => (int) $booking['player_id'], 'role' => 'organizer', 'status' => 'confirmed', 'created_at' => $now, 'updated_at' => $now]);
+        $db->transComplete();
+        if ($db->transStatus() === false || ! $matchId) return $this->back('reservas', 'danger', 'No pudimos crear el partido para esta reserva.');
+
+        (new \App\Libraries\PlayerMatchNotificationService())->enqueueForMatch((int) $matchId);
+        $this->logAction('crear_partido_desde_reserva', 'player_match', $matchId, null, ['booking_id' => $bookingId, 'organizer_player_id' => ! empty($booking['player_id']) ? (int) $booking['player_id'] : null]);
+        return redirect()->to(base_url('admin/portal?section=partidos'))->with('msg', ['type' => 'success', 'body' => 'Partido creado desde la reserva. Ya podés buscar e incorporar jugadores.']);
     }
 
     public function addParticipant(int $matchId)
     {
         if ($redirect = $this->guardSuperadmin()) return $redirect;
-        $email = strtolower(trim((string) $this->request->getPost('player_email'))); $player = (new PlayerAccountsModel())->where('email', $email)->first(); $match = (new PlayerMatchesModel())->find($matchId);
+        $playerId = (int) $this->request->getPost('player_id');
+        $query = trim((string) ($this->request->getPost('player_query') ?? $this->request->getPost('player_email')));
+        $playerModel = new PlayerAccountsModel();
+        $player = $playerId > 0
+            ? $playerModel->find($playerId)
+            : $playerModel->groupStart()->where('email', strtolower($query))->orLike('first_name', $query)->orLike('last_name', $query)->groupEnd()->first();
+        $match = (new PlayerMatchesModel())->find($matchId);
         if (! $player || ! $match) return $this->back('partidos', 'danger', 'No encontramos el jugador o el partido.');
-        if ((int) $match['confirmed_players'] >= (int) $match['max_players']) return $this->back('partidos', 'danger', 'El partido ya está completo.');
+        $reputationError = (new \App\Libraries\PlayerReputationService())->joinRestriction((int) $player['id'], (string) ($match['payment_mode'] ?? ''));
+        if ($reputationError) return $this->back('partidos', 'danger', $reputationError);
+        if ((int) $match['confirmed_players'] + (int) ($match['reserved_players'] ?? 0) >= (int) $match['max_players']) return $this->back('partidos', 'danger', 'El partido ya está completo.');
         $participants = new PlayerMatchParticipantsModel(); if ($participants->where('match_id', $matchId)->where('player_id', $player['id'])->where('status', 'confirmed')->first()) return $this->back('partidos', 'danger', 'El jugador ya participa del partido.');
-        $db = $this->db(); $db->transStart(); $requiresPayment = ($match['payment_mode'] ?? '') === 'split'; $status = $requiresPayment ? 'payment_pending' : 'confirmed'; $participants->insert(['match_id' => $matchId, 'player_id' => $player['id'], 'role' => 'participant', 'status' => $status, 'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s')]); $counter = $requiresPayment ? 'reserved_players' : 'confirmed_players'; $db->table('player_matches')->where('id', $matchId)->where('confirmed_players + reserved_players <', (int) $match['max_players'])->set($counter, $counter . ' + 1', false)->set('updated_at', date('Y-m-d H:i:s'))->update(); $db->transComplete();
-        if ($db->transStatus() === false) return $this->back('partidos', 'danger', 'No pudimos agregar al jugador.'); (new PlayerNotificationService())->create((int) $player['id'], 'admin_partido', 'Te incorporaron a un partido', 'Un administrador te incorporó a un partido abierto.', 'app/partidos/detalle/' . $matchId); $this->logAction('agregar_participante', 'player_match', $matchId, null, ['player_id' => $player['id']]); return $this->back('partidos', 'success', 'Jugador agregado al partido.');
+        $db = $this->db(); $db->transStart(); $requiresPayment = ($match['payment_mode'] ?? '') === 'split'; $status = $requiresPayment ? 'payment_pending' : 'confirmed'; $participants->insert(['match_id' => $matchId, 'player_id' => $player['id'], 'role' => 'participant', 'status' => $status, 'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s')]); $counter = $requiresPayment ? 'reserved_players' : 'confirmed_players'; $updated = $db->table('player_matches')->where('id', $matchId)->where('confirmed_players + reserved_players <', (int) $match['max_players'])->set($counter, $counter . ' + 1', false)->set('updated_at', date('Y-m-d H:i:s'))->update(); if (! $updated) { $db->transRollback(); return $this->back('partidos', 'danger', 'El partido ya está completo.'); } $db->transComplete();
+        if ($db->transStatus() === false) return $this->back('partidos', 'danger', 'No pudimos agregar al jugador.');
+        $notification = new PlayerNotificationService();
+        $notification->create((int) $player['id'], 'admin_partido', 'Te invitaron a un partido', 'Un administrador te invitó a sumarte a un partido abierto.', 'app/partidos/detalle/' . $matchId);
+        $matchForEmail = $this->matchForNotification($matchId);
+        $emailSent = $matchForEmail ? (new \App\Libraries\PlayerEmailService())->sendMatchInvitation($player, $matchForEmail) : false;
+        if (! $emailSent) log_message('error', 'Portal de jugadores: no se pudo enviar la invitación por email al jugador ID ' . (int) $player['id'] . '.');
+        $this->logAction('agregar_participante', 'player_match', $matchId, null, ['player_id' => $player['id'], 'email_sent' => $emailSent]);
+        return $this->back('partidos', $emailSent ? 'success' : 'warning', $emailSent ? 'Jugador agregado y correo de invitación enviado.' : 'Jugador agregado. No pudimos enviar el correo de invitación; revisá la configuración de correo.');
+    }
+
+    private function matchForNotification(int $matchId): ?array
+    {
+        return $this->db()->table('player_matches m')
+            ->select('m.*, b.date, b.time_from, b.time_until, f.name AS field_name, s.name AS service_name, o.first_name AS organizer_first_name, o.last_name AS organizer_last_name')
+            ->join('bookings b', 'b.id = m.booking_id')
+            ->join('fields f', 'f.id = b.id_field', 'left')
+            ->join('services s', 's.code = f.service_type', 'left')
+            ->join('player_accounts o', 'o.id = m.organizer_player_id', 'left')
+            ->where('m.id', $matchId)->get()->getRowArray() ?: null;
+    }
+
+    public function keepMatchManually(int $matchId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $reason = trim((string) $this->request->getPost('reason'));
+        $result = (new \App\Libraries\PlayerMatchAutoManagementService())->keepManually($matchId, (int) ($this->adminId() ?? 0), $reason);
+        if ($result['ok']) $this->logAction('mantener_partido_manual', 'player_match', $matchId, null, ['reason' => $reason, 'admin_id' => $this->adminId()]);
+        return $result['ok'] ? $this->back('partidos', 'success', 'El partido quedó mantenido con confirmación administrativa.') : $this->back('partidos', 'danger', $result['message']);
+    }
+
+    public function cancelMatchAutomatically(int $matchId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $reason = trim((string) $this->request->getPost('reason'));
+        $result = (new \App\Libraries\PlayerMatchAutoManagementService())->cancelManually($matchId, (int) ($this->adminId() ?? 0), $reason);
+        if ($result['ok']) $this->logAction('cancelar_partido_manual', 'player_match', $matchId, null, ['reason' => $reason, 'admin_id' => $this->adminId()]);
+        return $result['ok'] ? $this->back('partidos', 'success', 'El partido fue cancelado y la cancha quedó liberada cuando correspondía.') : $this->back('partidos', 'danger', $result['message']);
     }
 
     public function removeParticipant(int $matchId, int $participantId)
@@ -496,5 +799,116 @@ class PlayerPortalAdmin extends BaseController
     public function toggleMatch(int $matchId)
     {
         if ($redirect = $this->guardSuperadmin()) return $redirect; $model = new PlayerMatchesModel(); $match = $model->find($matchId); if (! $match) return $this->back('partidos', 'danger', 'No encontramos el partido.'); $status = ($match['status'] ?? 'open') === 'open' ? 'closed' : 'open'; $model->update($matchId, ['status' => $status, 'updated_at' => date('Y-m-d H:i:s')]); $this->logAction($status === 'open' ? 'reabrir_partido' : 'cerrar_partido', 'player_match', $matchId, $match, ['status' => $status]); return $this->back('partidos', 'success', $status === 'open' ? 'Partido reabierto.' : 'Partido cerrado.');
+    }
+
+    public function attendance(int $matchId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $match = $this->db()->table('player_matches m')->select('m.id, m.status, b.date, b.time_from, b.time_until, f.name AS field_name, s.name AS service_name')->join('bookings b', 'b.id = m.booking_id')->join('fields f', 'f.id = b.id_field', 'left')->join('services s', 's.code = f.service_type', 'left')->where('m.id', $matchId)->get()->getRowArray();
+        if (! $match) return $this->back('partidos', 'danger', 'No encontramos el partido.');
+        $participants = $this->db()->table('player_match_participants p')->select('p.*, a.first_name, a.last_name, a.email')->join('player_accounts a', 'a.id = p.player_id')->where('p.match_id', $matchId)->whereIn('p.status', ['confirmed', 'payment_pending'])->orderBy('p.role', 'DESC')->orderBy('a.first_name', 'ASC')->get()->getResultArray();
+        return view('player_portal_admin/attendance', ['match' => $match, 'participants' => $participants]);
+    }
+
+    public function saveAttendance(int $matchId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $match = (new PlayerMatchesModel())->find($matchId);
+        if (! $match || ($match['status'] ?? '') === 'cancelled') return $this->back('partidos', 'danger', 'No se puede confirmar asistencia en un partido cancelado.');
+        $statuses = (array) $this->request->getPost('attendance');
+        if ($statuses === []) return $this->back('partidos', 'danger', 'Seleccioná la asistencia de los jugadores.');
+        $result = (new \App\Libraries\PlayerReputationService())->recordAttendance($matchId, $statuses, (int) ($this->adminId() ?? 0));
+        if (! $result['ok']) return $this->back('partidos', 'danger', 'No pudimos guardar la asistencia.');
+        $this->logAction('confirmar_asistencia_partido', 'player_match', $matchId, null, $result);
+        return $this->back('partidos', 'success', 'Asistencia guardada: ' . (int) $result['attended'] . ' presentes y ' . (int) $result['absent'] . ' ausentes.');
+    }
+
+    public function playerReputation(int $playerId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $player = (new PlayerAccountsModel())->find($playerId);
+        if (! $player) return $this->back('jugadores', 'danger', 'No encontramos al jugador.');
+        return view('player_portal_admin/player_reputation', ['player' => $player, 'reputation' => (new \App\Libraries\PlayerReputationService())->profile($playerId)]);
+    }
+
+    public function adjustPlayerReputation(int $playerId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $points = (int) $this->request->getPost('points');
+        $reason = trim((string) $this->request->getPost('reason'));
+        if ($points === 0 || $reason === '') return redirect()->to(base_url('admin/portal/jugadores/' . $playerId . '/reputacion'))->with('msg', ['type' => 'danger', 'body' => 'Indicá un puntaje distinto de cero y un motivo obligatorio.']);
+        if (! (new \App\Libraries\PlayerReputationService())->adjust($playerId, $points, $reason, (int) ($this->adminId() ?? 0))) return redirect()->to(base_url('admin/portal/jugadores/' . $playerId . '/reputacion'))->with('msg', ['type' => 'danger', 'body' => 'No pudimos registrar el ajuste.']);
+        $this->logAction('ajuste_manual_reputacion', 'player_account', $playerId, null, ['points' => $points, 'reason' => $reason]);
+        return redirect()->to(base_url('admin/portal/jugadores/' . $playerId . '/reputacion'))->with('msg', ['type' => 'success', 'body' => 'Ajuste de reputación registrado.']);
+    }
+
+    public function matchChat(int $matchId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $match = $this->db()->table('player_matches m')->select('m.id, m.booking_id, m.organizer_player_id, m.status, b.date, b.time_from, b.time_until, f.name AS field_name, s.name AS service_name')->join('bookings b', 'b.id = m.booking_id')->join('fields f', 'f.id = b.id_field', 'left')->join('services s', 's.code = f.service_type', 'left')->where('m.id', $matchId)->get()->getRowArray();
+        if (! $match) return $this->back('partidos', 'danger', 'No encontramos el partido.');
+        $chat = new \App\Libraries\PlayerMatchChatService();
+        return view('player_portal_admin/match_chat', ['match' => $match, 'messages' => $chat->messages($matchId), 'pinned' => $chat->pinnedMessage($matchId)]);
+    }
+
+    public function matchChatJson(int $matchId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $matchExists = (new PlayerMatchesModel())->find($matchId);
+        if (! $matchExists) return $this->response->setStatusCode(404)->setJSON(['ok' => false, 'message' => 'No encontramos el partido.']);
+        $chat = new \App\Libraries\PlayerMatchChatService();
+
+        return $this->response->setJSON(['messages' => $chat->messages($matchId), 'pinned' => $chat->pinnedMessage($matchId), 'canModerate' => true]);
+    }
+
+    public function sendMatchChat(int $matchId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $message = trim((string) $this->request->getPost('message'));
+        $adminId = (int) ($this->adminId() ?? 0);
+        $sent = (new \App\Libraries\PlayerMatchChatService())->sendAdminMessage($matchId, $adminId, $message);
+        if (strtolower((string) $this->request->getHeaderLine('X-Requested-With')) === 'xmlhttprequest') return $this->response->setJSON(['ok' => $sent, 'message' => $sent ? 'Mensaje enviado al partido.' : 'No pudimos enviar el mensaje.', 'csrfToken' => csrf_hash()]);
+        return redirect()->to(base_url('admin/portal/partidos/' . $matchId . '/chat'))->with('msg', ['type' => $sent ? 'success' : 'danger', 'body' => $sent ? 'Mensaje enviado al partido.' : 'No pudimos enviar el mensaje.']);
+    }
+
+    public function pinChatMessage(int $matchId, int $messageId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $adminId = (int) ($this->adminId() ?? 0);
+        $chat = new \App\Libraries\PlayerMatchChatService();
+        $result = $chat->pinMessage($matchId, $messageId, 'admin', $adminId);
+        if ($result['ok']) $this->logAction('fijar_mensaje_chat', 'player_match_message', $messageId, null, ['match_id' => $matchId]);
+
+        return $this->chatModerationResponse($matchId, $result);
+    }
+
+    public function unpinChatMessage(int $matchId, int $messageId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $adminId = (int) ($this->adminId() ?? 0);
+        $chat = new \App\Libraries\PlayerMatchChatService();
+        $result = $chat->unpinMessage($matchId, $messageId, 'admin', $adminId);
+        if ($result['ok']) $this->logAction('desfijar_mensaje_chat', 'player_match_message', $messageId, null, ['match_id' => $matchId]);
+
+        return $this->chatModerationResponse($matchId, $result);
+    }
+
+    public function deleteChatMessage(int $matchId, int $messageId)
+    {
+        if ($redirect = $this->guardSuperadmin()) return $redirect;
+        $adminId = (int) ($this->adminId() ?? 0);
+        $reason = trim((string) $this->request->getPost('reason'));
+        $chat = new \App\Libraries\PlayerMatchChatService();
+        $result = $chat->deleteMessage($matchId, $messageId, $adminId, $reason);
+        if ($result['ok']) $this->logAction('eliminar_mensaje_chat', 'player_match_message', $messageId, null, ['match_id' => $matchId, 'reason' => $reason]);
+
+        return $this->chatModerationResponse($matchId, $result);
+    }
+
+    private function chatModerationResponse(int $matchId, array $result)
+    {
+        if (strtolower((string) $this->request->getHeaderLine('X-Requested-With')) === 'xmlhttprequest') return $this->response->setStatusCode($result['ok'] ? 200 : 403)->setJSON(array_merge($result, ['csrfToken' => csrf_hash()]));
+
+        return redirect()->to(base_url('admin/portal/partidos/' . $matchId . '/chat'))->with('msg', ['type' => $result['ok'] ? 'success' : 'danger', 'body' => $result['message']]);
     }
 }

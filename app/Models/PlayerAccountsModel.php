@@ -14,7 +14,7 @@ class PlayerAccountsModel extends Model
         'favorite_sports', 'sport_profiles', 'reset_token_hash', 'reset_expires_at', 'reset_used_at',
         'email_verified_at', 'verification_token_hash', 'verification_expires_at',
         'verification_sent_at', 'session_version', 'status', 'notify_favorite_matches',
-        'created_at', 'updated_at',
+        'created_at', 'updated_at', 'last_seen_at',
     ];
     protected $useTimestamps = false;
 }

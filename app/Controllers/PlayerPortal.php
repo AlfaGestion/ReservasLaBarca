@@ -275,7 +275,17 @@ class PlayerPortal extends BaseController
     {
         $services = new ServicesModel();
         $services->ensureDefaultServices();
-        return $this->viewPage('profile_with_notifications', ['player' => $this->currentPlayer(), 'favoriteServices' => $services->where('active', 1)->where('is_sport', 1)->orderBy('display_order', 'ASC')->findAll()]);
+        $player = $this->currentPlayer();
+        $reputation = new \App\Libraries\PlayerReputationService();
+        return $this->viewPage('profile_with_notifications', ['player' => $player, 'favoriteServices' => $services->where('active', 1)->where('is_sport', 1)->orderBy('display_order', 'ASC')->findAll(), 'reputation' => $player && (int) $reputation->settings()['enabled'] === 1 ? $reputation->profile((int) $player['id']) : null]);
+    }
+
+    public function ranking()
+    {
+        $reputation = new \App\Libraries\PlayerReputationService();
+        $settings = $reputation->settings();
+        if ((int) $settings['enabled'] !== 1 || (int) $settings['public_ranking_enabled'] !== 1) return redirect()->to(base_url('app/perfil'))->with('player_msg', ['type' => 'info', 'body' => 'El ranking público está desactivado.']);
+        return $this->viewPage('ranking', ['ranking' => $reputation->ranking(), 'reputation' => $reputation]);
     }
 
     public function updateProfile()

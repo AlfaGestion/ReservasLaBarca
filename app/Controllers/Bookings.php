@@ -648,6 +648,7 @@ class Bookings extends BaseController
                 $email->setMessage($message);
 
                 if ($email->send()) {
+                    log_message('info', 'Email de reserva enviado a los destinatarios internos configurados.');
                     return true;
                 }
 
@@ -813,7 +814,8 @@ class Bookings extends BaseController
         $customerId = !empty($bookingQuote['customer']['id']) ? (int) $bookingQuote['customer']['id'] : null;
         $customerOfferId = !empty($bookingQuote['customer_offer_id']) ? (int) $bookingQuote['customer_offer_id'] : null;
         $bookingEmail = filter_var(trim((string) ($data->email ?? '')), FILTER_VALIDATE_EMAIL) ?: null;
-
+        $bookingName = trim((string) ($data->nombre ?? ''));
+        if ($bookingName === '' && ! empty($data->buscarJugadores)) $bookingName = 'La Barca - Partido abierto';
         $queryBooking = [
             'date'                  => $data->fecha,
             'id_field'              => $data->cancha,
@@ -1290,7 +1292,7 @@ class Bookings extends BaseController
                 $this->sendBookingEmail($idBooking, ' - ANULADA');
             }
 
-            return  $this->response->setJSON($this->setResponse(null, null, null, 'Respuesta exitosa'));
+            return $this->response->setJSON($this->setResponse(null, null, null, 'Respuesta exitosa'));
         } catch (\Exception $e) {
             return  $this->response->setJSON($this->setResponse(404, true, null, $e->getMessage()));
         }
@@ -1446,6 +1448,14 @@ class Bookings extends BaseController
         $bookingSlotsModel = new BookingSlotsModel();
         $customersModel = new CustomersModel();
         $data = $this->request->getJSON();
+        if ($data && ! empty($data->admin_mode) && isset($data->booking) && is_object($data->booking)) {
+            $bookingData = (array) $data->booking;
+            $bookingData['buscarJugadores'] = ! empty($data->buscarJugadores);
+            $data = (object) $bookingData;
+        }
+        if ($data && empty($data->buscarJugadores) && ! filter_var(trim((string) ($data->email ?? '')), FILTER_VALIDATE_EMAIL)) {
+            return $this->response->setJSON($this->setResponse(422, true, null, 'Para una reserva común tenés que informar un email de cliente.'));
+        }
         $db = \Config\Database::connect();
         $bookingsHasEmail = $db->fieldExists('email', 'bookings');
         $customersHasEmail = $db->fieldExists('email', 'customers');
@@ -1480,13 +1490,15 @@ class Bookings extends BaseController
         $customerId = !empty($bookingQuote['customer']['id']) ? (int) $bookingQuote['customer']['id'] : null;
         $customerOfferId = !empty($bookingQuote['customer_offer_id']) ? (int) $bookingQuote['customer_offer_id'] : null;
         $bookingEmail = filter_var(trim((string) ($data->email ?? '')), FILTER_VALIDATE_EMAIL) ?: null;
+        $bookingName = trim((string) ($data->nombre ?? ''));
+        if ($bookingName === '' && ! empty($data->buscarJugadores)) $bookingName = 'La Barca - Partido abierto';
 
         $queryBooking = [
             'date'            => $data->fecha,
             'id_field'        => $data->cancha,
             'time_from'       => $this->normalizeTime($data->horarioDesde),
             'time_until'      => $this->normalizeTime($data->horarioHasta),
-            'name'            => $data->nombre,
+            'name'            => $bookingName,
             'phone'           => $data->telefono,
             'email'           => $bookingEmail,
             'locality'        => $data->localidad ?? null,
@@ -1588,7 +1600,28 @@ class Bookings extends BaseController
 
             $db->transCommit();
             $this->sendBookingEmail($bookingId);
-            return  $this->response->setJSON($this->setResponse(null, null, null, 'Respuesta exitosa'));
+            $matchOptions = is_array($data->matchOptions ?? null)
+                ? $data->matchOptions
+                : (is_object($data->matchOptions ?? null) ? json_decode(json_encode($data->matchOptions), true) : null);
+            if (! empty($data->buscarJugadores) && is_array($matchOptions) && ! empty($matchOptions['enabled'])) {
+                $organizerId = 0;
+                if ($db->tableExists('player_accounts')) {
+                    $organizer = $db->table('player_accounts')->groupStart()
+                        ->where('email', strtolower((string) ($bookingEmail ?? '')))
+                        ->orWhere('phone', $bookingPhone)
+                        ->groupEnd()->get()->getRowArray();
+                    $organizerId = (int) ($organizer['id'] ?? 0);
+                }
+                try {
+                    $publication = new \App\Libraries\PlayerMatchPublicationService();
+                    if ($publication->queue((int) $bookingId, $organizerId, $matchOptions)) {
+                        $publication->publishIfEligible((int) $bookingId);
+                    }
+                } catch (\Throwable $exception) {
+                    log_message('error', 'No se pudo publicar automáticamente el partido de la reserva #' . (int) $bookingId . ': ' . $exception->getMessage());
+                }
+            }
+            return $this->response->setJSON($this->setResponse(null, null, ['bookingId' => (int) $bookingId], 'Respuesta exitosa'));
         } catch (\Exception $e) {
             if ($db->transStatus() === false) {
                 $db->transRollback();

@@ -92,19 +92,21 @@ class Customers extends BaseController
         return $customer;
     }
 
-    private function getDistinctCustomers(?int $limit = null, ?int $offer = null, int $offset = 0, string $search = ''): array
+    private function getDistinctCustomers(?int $limit = null, ?int $offer = null, int $offset = 0, string $search = '', bool $deduplicate = true): array
     {
         $db = \Config\Database::connect();
 
-        $latestIdsSql = $db->table('customers')
-            ->select('MAX(id) AS id')
-            ->groupBy('phone')
-            ->getCompiledSelect();
-
         $builder = $db->table('customers c')
             ->select('c.*')
-            ->join("($latestIdsSql) latest", 'latest.id = c.id', 'inner')
             ->orderBy('c.id', 'DESC');
+
+        if ($deduplicate) {
+            $latestIdsSql = $db->table('customers')
+                ->select('MAX(id) AS id')
+                ->groupBy("CASE WHEN phone IS NULL OR phone = '' THEN CONCAT('customer:', id) ELSE phone END", false)
+                ->getCompiledSelect();
+            $builder->join("($latestIdsSql) latest", 'latest.id = c.id', 'inner');
+        }
 
         $search = trim($search);
         if ($search !== '') {
@@ -113,6 +115,7 @@ class Customers extends BaseController
                 ->orLike('c.last_name', $search)
                 ->orLike('c.dni', $search)
                 ->orLike('c.phone', $search)
+                ->orLike('c.email', $search)
                 ->orLike('c.city', $search)
                 ->orLike('c.quantity', $search)
                 ->orLike('c.offer', $search)
@@ -144,16 +147,20 @@ class Customers extends BaseController
         return $customers;
     }
 
-    private function countDistinctCustomers(string $search = '', ?int $offer = null): int
+    private function countDistinctCustomers(string $search = '', ?int $offer = null, bool $deduplicate = true): int
     {
         $db = \Config\Database::connect();
-        $latestIdsSql = $db->table('customers')
-            ->select('MAX(id) AS id')
-            ->groupBy('phone')
-            ->getCompiledSelect();
 
         $builder = $db->table('customers c')
-            ->join("($latestIdsSql) latest", 'latest.id = c.id', 'inner');
+            ;
+
+        if ($deduplicate) {
+            $latestIdsSql = $db->table('customers')
+                ->select('MAX(id) AS id')
+                ->groupBy("CASE WHEN phone IS NULL OR phone = '' THEN CONCAT('customer:', id) ELSE phone END", false)
+                ->getCompiledSelect();
+            $builder->join("($latestIdsSql) latest", 'latest.id = c.id', 'inner');
+        }
 
         $search = trim($search);
         if ($search !== '') {
@@ -162,6 +169,7 @@ class Customers extends BaseController
                 ->orLike('c.last_name', $search)
                 ->orLike('c.dni', $search)
                 ->orLike('c.phone', $search)
+                ->orLike('c.email', $search)
                 ->orLike('c.city', $search)
                 ->orLike('c.quantity', $search)
                 ->orLike('c.offer', $search)
@@ -844,13 +852,14 @@ class Customers extends BaseController
     public function getCustomers()
     {
         $search = trim((string) $this->request->getGet('search'));
+        $all = filter_var($this->request->getGet('all'), FILTER_VALIDATE_BOOLEAN);
         $export = filter_var($this->request->getGet('export'), FILTER_VALIDATE_BOOLEAN);
         $offer = $this->request->getGet('offer') === '1' ? 1 : null;
         $perPage = $export ? 10000 : max(1, min(100, (int) ($this->request->getGet('per_page') ?: 25)));
         $page = max(1, (int) ($this->request->getGet('page') ?: 1));
         $offset = $export ? 0 : ($page - 1) * $perPage;
-        $total = $this->countDistinctCustomers($search, $offer);
-        $customers = $this->getDistinctCustomers($perPage, $offer, $offset, $search);
+        $total = $this->countDistinctCustomers($search, $offer, ! $all);
+        $customers = $this->getDistinctCustomers($perPage, $offer, $offset, $search, ! $all);
 
         if ($export) {
             return $this->response->setJSON($this->setResponse(null, null, $customers, 'Respuesta exitosa'));

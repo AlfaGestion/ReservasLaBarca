@@ -11,6 +11,12 @@ class PlayerAuth implements FilterInterface
 {
     public function before(RequestInterface $request, $arguments = null)
     {
+        $adminReservationMode = $request->getGet('admin') === '1'
+            && session()->get('logueado')
+            && session()->get('superadmin');
+        if ($adminReservationMode) {
+            return;
+        }
         $playerId = (int) session()->get('player_id');
         $player = $playerId > 0 ? (new PlayerAccountsModel())->find($playerId) : null;
         $validSession = session()->get('player_logged_in')
@@ -70,6 +76,9 @@ class PlayerAuth implements FilterInterface
                 'type' => 'info',
                 'body' => 'Iniciá sesión para continuar.',
             ]);
+        }
+        if ($validSession && $playerId > 0 && $player && (empty($player['last_seen_at']) || strtotime((string) $player['last_seen_at']) < time() - 60)) {
+            (new PlayerAccountsModel())->update($playerId, ['last_seen_at' => date('Y-m-d H:i:s')]);
         }
     }
 

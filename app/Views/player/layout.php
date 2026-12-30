@@ -51,7 +51,7 @@ if ($player) {
     <script src="<?= base_url('assets/player/player-carousel.js') ?>" defer></script>
     <script src="<?= base_url('assets/player/player-notifications.js') ?>" defer></script>
 </head>
-<body class="player-app<?= !empty($minimalLayout) ? ' player-minimal' : '' ?><?= ($contentView ?? '') === 'player/login' ? ' login-screen' : '' ?>" data-player-notifications="<?= $player ? 'true' : 'false' ?>" data-notification-last-id="<?= $playerLastNotificationId ?>">
+<body class="player-app<?= !empty($minimalLayout) ? ' player-minimal' : '' ?><?= ($contentView ?? '') === 'player/login' ? ' login-screen' : '' ?>" data-player-notifications="<?= $player ? 'true' : 'false' ?>" data-player-id="<?= (int) ($player['id'] ?? 0) ?>" data-notification-last-id="<?= $playerLastNotificationId ?>" data-player-base-url="<?= esc(rtrim(base_url(), '/')) ?>" data-csrf-name="<?= esc(csrf_token()) ?>">
 <header class="player-header">
     <a class="brand" href="<?= base_url('app') ?>"><img class="brand-logo" src="<?= base_url(PUBLIC_FOLDER . 'assets/images/logo.png') ?>" alt="La Barca Centro Deportivo"></a>
     <nav class="desktop-nav" aria-label="Navegación principal">

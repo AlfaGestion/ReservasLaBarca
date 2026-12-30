@@ -1385,6 +1385,8 @@ class Superadmin extends BaseController
 
         try {
             service('migrations')->latest();
+            $publishedMatches = (new \App\Libraries\PlayerMatchPublicationService())->publishPending();
+            if ($publishedMatches > 0) log_message('info', 'Se publicaron ' . $publishedMatches . ' partidos pendientes luego de actualizar la base.');
             log_message('info', 'Migraciones de base ejecutadas desde el panel por el superadmin.');
 
             return $this->response->setJSON($this->setResponse(null, null, null, 'La base de datos quedó actualizada correctamente.'));

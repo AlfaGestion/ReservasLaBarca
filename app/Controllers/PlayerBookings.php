@@ -35,6 +35,7 @@ class PlayerBookings extends BaseController
 
     public function index()
     {
+        $adminMode = $this->request->getGet('admin') === '1' && session()->get('logueado') && session()->get('superadmin');
         $servicesModel = new ServicesModel();
         $servicesModel->ensureDefaultServices();
         $services = $servicesModel->getPortalServices(true);
@@ -49,8 +50,9 @@ class PlayerBookings extends BaseController
         $services = array_values(array_filter($services, static fn ($service) => ! empty($fieldsByService[$service['code']] ?? [])));
 
         $keys = (new MercadoPagoKeysModel())->first() ?: [];
-        $onlyBookings = $this->request->getGet('vista') === 'mis-reservas';
+        $onlyBookings = ! $adminMode && $this->request->getGet('vista') === 'mis-reservas';
         return $this->page($onlyBookings ? 'my_reservations' : 'reservations', [
+            'player' => $adminMode ? [] : $this->player(),
             'services' => $services,
             'fieldsByService' => $fieldsByService,
             'publicKeyMp' => (string) ($keys['public_key'] ?? ''),
@@ -58,6 +60,7 @@ class PlayerBookings extends BaseController
             'matchSettings' => $this->matchSettings(),
             'matchSettingsByService' => $this->matchSettingsByService($services),
             'bookings' => $this->myBookings(),
+            'adminMode' => $adminMode,
         ]);
     }
 
@@ -127,6 +130,7 @@ class PlayerBookings extends BaseController
     public function quote()
     {
         $data = $this->request->getJSON(true) ?: $this->request->getPost();
+        $adminMode = ! empty($data['admin_mode']) && session()->get('logueado') && session()->get('superadmin');
         $date = trim((string) ($data['date'] ?? ''));
         $fieldId = (int) ($data['field_id'] ?? 0);
         $from = trim((string) ($data['from'] ?? ''));
@@ -143,7 +147,7 @@ class PlayerBookings extends BaseController
             return $this->response->setStatusCode(409)->setJSON(['error' => true, 'message' => $availabilityError]);
         }
 
-        $player = $this->player();
+        $player = $adminMode ? null : $this->player();
         $items = [[
             'fecha' => $date,
             'cancha' => $fieldId,
@@ -173,8 +177,8 @@ class PlayerBookings extends BaseController
                 'horarioHasta' => $additionalUntil,
             ];
         }
-        $quote = (new CustomerOfferService())->calculateBookingQuote($items, $player['phone'] ?? null, $date);
-        $quote = (new PlayerDiscountService())->applyToQuote($quote, (int) $player['id'], $date);
+        $quote = (new CustomerOfferService())->calculateBookingQuote($items, $adminMode ? null : ($player['phone'] ?? null), $date);
+        if (! $adminMode && $player) $quote = (new PlayerDiscountService())->applyToQuote($quote, (int) $player['id'], $date);
         if (! empty($quote['error'])) {
             return $this->response->setStatusCode(409)->setJSON(['error' => true, 'message' => $quote['message'] ?? 'No se pudo calcular el precio.']);
         }

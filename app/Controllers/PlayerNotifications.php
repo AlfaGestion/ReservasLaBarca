@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use App\Libraries\PlayerNotificationService;
+use App\Models\PlayerAccountsModel;
 
 class PlayerNotifications extends BaseController
 {
@@ -13,6 +14,7 @@ class PlayerNotifications extends BaseController
             return $this->response->setStatusCode(401)->setJSON(['notifications' => [], 'unread' => 0]);
         }
 
+        (new PlayerAccountsModel())->update($playerId, ['last_seen_at' => date('Y-m-d H:i:s')]);
         $lastId = (int) $this->request->getGet('desde');
         $service = new PlayerNotificationService();
         return $this->response->setJSON([
