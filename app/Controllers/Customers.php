@@ -39,37 +39,26 @@ class Customers extends BaseController
     private function findCustomerByPhoneVariants(string $phone, ?int $ignoreId = null): ?array
     {
         $service = $this->getCustomerOfferService();
-        $variants = [$service->normalizePhone($phone)];
-        if ($variants[0] !== '') {
-            $withoutLeadingZero = ltrim($variants[0], '0');
-            if ($withoutLeadingZero !== '') {
-                $variants[] = $withoutLeadingZero;
-                $variants[] = '0' . $withoutLeadingZero;
-            }
-        }
-        $variants = array_values(array_unique(array_filter($variants, static fn ($value) => $value !== '')));
-
-        if ($variants === []) {
+        $normalizedPhone = $service->normalizePhone($phone);
+        if ($normalizedPhone === '') {
             return null;
         }
 
         $model = new CustomersModel();
-        $builder = $model;
-        $first = true;
-        foreach ($variants as $variant) {
-            if ($first) {
-                $builder = $builder->where('phone', $variant);
-                $first = false;
-            } else {
-                $builder = $builder->orWhere('phone', $variant);
+        $canonicalPhone = ltrim($normalizedPhone, '0');
+
+        foreach ($model->findAll() as $customer) {
+            if ($ignoreId !== null && (int) ($customer['id'] ?? 0) === $ignoreId) {
+                continue;
+            }
+
+            $candidatePhone = $service->normalizePhone($customer['phone'] ?? '');
+            if ($candidatePhone !== '' && ltrim($candidatePhone, '0') === $canonicalPhone) {
+                return $customer;
             }
         }
 
-        if ($ignoreId !== null) {
-            $builder->where('id !=', $ignoreId);
-        }
-
-        return $builder->first();
+        return null;
     }
 
     private function isValidDate(?string $value): bool
@@ -103,21 +92,40 @@ class Customers extends BaseController
         return $customer;
     }
 
-    private function getDistinctCustomers(?int $limit = null, ?int $offer = null): array
+    private function getDistinctCustomers(?int $limit = null, ?int $offer = null, int $offset = 0, string $search = '', bool $deduplicate = true): array
     {
         $db = \Config\Database::connect();
 
-        $latestIdsSql = $db->table('customers')
-            ->select('MAX(id) AS id')
-            ->groupBy('phone')
-            ->getCompiledSelect();
-
         $builder = $db->table('customers c')
             ->select('c.*')
-            ->join("($latestIdsSql) latest", 'latest.id = c.id', 'inner')
             ->orderBy('c.id', 'DESC');
 
-        if ($limit !== null && $limit > 0) {
+        if ($deduplicate) {
+            $latestIdsSql = $db->table('customers')
+                ->select('MAX(id) AS id')
+                ->groupBy("CASE WHEN phone IS NULL OR phone = '' THEN CONCAT('customer:', id) ELSE phone END", false)
+                ->getCompiledSelect();
+            $builder->join("($latestIdsSql) latest", 'latest.id = c.id', 'inner');
+        }
+
+        $search = trim($search);
+        if ($search !== '') {
+            $builder->groupStart()
+                ->like('c.name', $search)
+                ->orLike('c.last_name', $search)
+                ->orLike('c.dni', $search)
+                ->orLike('c.phone', $search)
+                ->orLike('c.email', $search)
+                ->orLike('c.city', $search)
+                ->orLike('c.quantity', $search)
+                ->orLike('c.offer', $search)
+                ->groupEnd();
+        }
+
+        if ($limit !== null && $limit > 0 && $offer === null) {
+            if ($offset > 0) {
+                $builder->offset($offset);
+            }
             $builder->limit($limit);
         }
 
@@ -131,15 +139,60 @@ class Customers extends BaseController
 
         if ($offer !== null) {
             $customers = array_values(array_filter($customers, static fn (array $customer) => (int) ($customer['offer'] ?? 0) === $offer));
+            if ($limit !== null && $limit > 0) {
+                $customers = array_slice($customers, $offset, $limit);
+            }
         }
 
         return $customers;
+    }
+
+    private function countDistinctCustomers(string $search = '', ?int $offer = null, bool $deduplicate = true): int
+    {
+        $db = \Config\Database::connect();
+
+        $builder = $db->table('customers c')
+            ;
+
+        if ($deduplicate) {
+            $latestIdsSql = $db->table('customers')
+                ->select('MAX(id) AS id')
+                ->groupBy("CASE WHEN phone IS NULL OR phone = '' THEN CONCAT('customer:', id) ELSE phone END", false)
+                ->getCompiledSelect();
+            $builder->join("($latestIdsSql) latest", 'latest.id = c.id', 'inner');
+        }
+
+        $search = trim($search);
+        if ($search !== '') {
+            $builder->groupStart()
+                ->like('c.name', $search)
+                ->orLike('c.last_name', $search)
+                ->orLike('c.dni', $search)
+                ->orLike('c.phone', $search)
+                ->orLike('c.email', $search)
+                ->orLike('c.city', $search)
+                ->orLike('c.quantity', $search)
+                ->orLike('c.offer', $search)
+                ->groupEnd();
+        }
+
+        $customers = $builder->select('c.*')->get()->getResultArray();
+        if ($offer === null) {
+            return count($customers);
+        }
+
+        $offerService = $this->getCustomerOfferService();
+        return count(array_filter($customers, function (array $customer) use ($offerService, $offer): bool {
+            $enriched = $this->enrichCustomerWithOffer($customer, $offerService);
+            return (int) ($enriched['offer'] ?? 0) === $offer;
+        }));
     }
 
     public function register()
     {
         return view('customers/register_window', [
             'embedded' => false,
+            'adminMode' => false,
             'suppressPublicRegisterModal' => true,
         ]);
     }
@@ -150,8 +203,14 @@ class Customers extends BaseController
 
         return view('customers/register_window', [
             'embedded' => $embedded,
+            'adminMode' => false,
             'suppressPublicRegisterModal' => true,
         ]);
+    }
+
+    public function adminRegisterWindow()
+    {
+        return $this->renderEditWindow(null, true, true);
     }
 
     private function handleRegisterSubmission(bool $asJson = false)
@@ -163,8 +222,15 @@ class Customers extends BaseController
         $phone = $this->getCustomerOfferService()->normalizePhone($areaCode . $phoneInput);
         $name = trim((string) $this->request->getVar('name'));
         $lastName = trim((string) $this->request->getVar('last_name'));
+        $fullName = trim((string) $this->request->getVar('full_name'));
+        if ($fullName !== '') {
+            $nameParts = preg_split('/\s+/', $fullName, 2);
+            $name = trim((string) ($nameParts[0] ?? ''));
+            $lastName = trim((string) ($nameParts[1] ?? ''));
+        }
         $dni = trim((string) $this->request->getVar('dni'));
         $city = trim((string) $this->request->getVar('city'));
+        $email = trim((string) $this->request->getVar('email'));
 
         $fail = static function (string $message, int $status = 422) use ($asJson) {
             if ($asJson) {
@@ -197,6 +263,7 @@ class Customers extends BaseController
             'phone' => $phone,
             'offer' => 0,
             'city' => $city,
+            'email' => $email !== '' ? $email : null,
         ];
 
         try {
@@ -230,6 +297,77 @@ class Customers extends BaseController
         return $this->handleRegisterSubmission(true);
     }
 
+    public function adminRegisterAjax()
+    {
+        $modelCustomers = new CustomersModel();
+        $areaCode = trim((string) $this->request->getVar('areaCode'));
+        $phoneInput = trim((string) $this->request->getVar('phone'));
+        $phone = $this->getCustomerOfferService()->normalizePhone($areaCode . $phoneInput);
+        $name = trim((string) $this->request->getVar('name'));
+        $lastName = trim((string) $this->request->getVar('last_name'));
+        $fullName = trim((string) $this->request->getVar('full_name'));
+        if ($fullName !== '') {
+            $nameParts = preg_split('/\s+/', $fullName, 2);
+            $name = trim((string) ($nameParts[0] ?? ''));
+            $lastName = trim((string) ($nameParts[1] ?? ''));
+        }
+        $dni = trim((string) $this->request->getVar('dni'));
+        $city = trim((string) $this->request->getVar('city'));
+        $email = trim((string) $this->request->getVar('email'));
+
+        if ($phone === '' || $name === '' || $lastName === '') {
+            return $this->response->setStatusCode(422)->setJSON([
+                'error' => true,
+                'code' => 422,
+                'data' => null,
+                'message' => 'Debe completar todos los campos obligatorios',
+            ]);
+        }
+
+        $this->ensureLocalityExists($city);
+
+        if ($this->findCustomerByPhoneVariants($phone)) {
+            return $this->response->setStatusCode(422)->setJSON([
+                'error' => true,
+                'code' => 422,
+                'data' => null,
+                'message' => 'El teléfono coincide con un cliente ya registrado',
+            ]);
+        }
+
+        try {
+            $modelCustomers->insert([
+                'name' => $name,
+                'last_name' => $lastName,
+                'dni' => $dni,
+                'phone' => $phone,
+                'offer' => 0,
+                'city' => $city,
+                'email' => $email !== '' ? $email : null,
+            ]);
+            $customerId = (int) $modelCustomers->getInsertID();
+
+            // Reutiliza toda la validación y persistencia de ofertas de la edición.
+            $postData = $this->request->getPost();
+            $postData['idCustomer'] = $customerId;
+            $postData['phone'] = $phone;
+            $this->request->setGlobal('post', $postData);
+
+            $result = $this->editAjax();
+            if ($result->getStatusCode() >= 400) {
+                $modelCustomers->delete($customerId);
+            }
+            return $result;
+        } catch (\Throwable $e) {
+            return $this->response->setStatusCode(500)->setJSON([
+                'error' => true,
+                'code' => 500,
+                'data' => null,
+                'message' => 'No se pudo guardar el cliente',
+            ]);
+        }
+    }
+
     public function createOffer()
     {
         return view('customers/createOffer');
@@ -249,9 +387,20 @@ class Customers extends BaseController
 
     public function editWindow($id)
     {
+        return $this->renderEditWindow($id, false);
+    }
+
+    public function adminEditWindow($id)
+    {
+        return $this->renderEditWindow($id, true);
+    }
+
+    private function renderEditWindow($id, bool $adminMode = false, bool $newCustomer = false)
+    {
         $customersModel = new CustomersModel();
-        $customer = $customersModel->find($id);
+        $customer = $newCustomer ? null : $customersModel->find($id);
         $customer = $customer ? $this->enrichCustomerWithOffer($customer, $this->getCustomerOfferService()) : null;
+        $customer = $customer ?: [];
         $embedded = filter_var($this->request->getGet('iframe'), FILTER_VALIDATE_BOOLEAN);
 
         $fieldsModel = new FieldsModel();
@@ -264,6 +413,8 @@ class Customers extends BaseController
             'services' => $servicesModel->getServices(),
             'customerOffer' => $customer['customer_offer'] ?? null,
             'embedded' => $embedded,
+            'adminMode' => $adminMode,
+            'newCustomer' => $newCustomer,
             'suppressPublicRegisterModal' => true,
         ]);
     }
@@ -283,8 +434,15 @@ class Customers extends BaseController
         $phone = trim((string) $this->request->getVar('phone'));
         $name = trim((string) $this->request->getVar('name'));
         $lastName = trim((string) $this->request->getVar('last_name'));
+        $fullName = trim((string) $this->request->getVar('full_name'));
+        if ($fullName !== '') {
+            $nameParts = preg_split('/\s+/', $fullName, 2);
+            $name = trim((string) ($nameParts[0] ?? ''));
+            $lastName = trim((string) ($nameParts[1] ?? ''));
+        }
         $dni = trim((string) $this->request->getVar('dni'));
         $city = trim((string) $this->request->getVar('city'));
+        $email = trim((string) $this->request->getVar('email'));
         $activeSwitch = $this->request->getVar('customer_offer_active') ? 1 : 0;
         $value = (float) parse_price_ar($this->request->getVar('customer_offer_value'));
         $description = trim((string) $this->request->getVar('customer_offer_description'));
@@ -296,7 +454,7 @@ class Customers extends BaseController
 
         $this->ensureLocalityExists($city);
 
-        if ($id <= 0 || $phone === '' || $name === '' || $lastName === '' || $dni === '') {
+        if ($id <= 0 || $phone === '' || $name === '' || $lastName === '') {
             return redirect()->to('abmAdmin')->with('msg', ['type' => 'danger', 'body' => 'Debe completar todos los campos obligatorios']);
         }
 
@@ -313,7 +471,10 @@ class Customers extends BaseController
             return redirect()->to('abmAdmin')->with('msg', ['type' => 'danger', 'body' => 'El cliente no existe']);
         }
 
-        $phoneConflict = $this->findCustomerByPhoneVariants($phone, $id);
+        $currentPhone = $this->getCustomerOfferService()->normalizePhone($existingCustomer['phone'] ?? '');
+        $phoneConflict = $currentPhone !== '' && ltrim($currentPhone, '0') === ltrim($phone, '0')
+            ? null
+            : $this->findCustomerByPhoneVariants($phone, $id);
         if ($phoneConflict) {
             return redirect()->to('abmAdmin')->with('msg', ['type' => 'danger', 'body' => 'El teléfono ya pertenece a otro cliente']);
         }
@@ -363,6 +524,7 @@ class Customers extends BaseController
             'phone' => $phone,
             'offer' => $customerOfferActive,
             'city' => $city,
+            'email' => $email !== '' ? $email : null,
         ];
 
         try {
@@ -431,6 +593,17 @@ class Customers extends BaseController
         }
     }
 
+    public function adminEditAjax($id = null)
+    {
+        if ((int) $this->request->getVar('idCustomer') <= 0 && (int) $id > 0) {
+            $postData = $this->request->getPost();
+            $postData['idCustomer'] = (int) $id;
+            $this->request->setGlobal('post', $postData);
+        }
+
+        return $this->editAjax();
+    }
+
     public function editAjax()
     {
         $customersModel = new CustomersModel();
@@ -446,8 +619,15 @@ class Customers extends BaseController
         $phone = trim((string) $this->request->getVar('phone'));
         $name = trim((string) $this->request->getVar('name'));
         $lastName = trim((string) $this->request->getVar('last_name'));
+        $fullName = trim((string) $this->request->getVar('full_name'));
+        if ($fullName !== '') {
+            $nameParts = preg_split('/\s+/', $fullName, 2);
+            $name = trim((string) ($nameParts[0] ?? ''));
+            $lastName = trim((string) ($nameParts[1] ?? ''));
+        }
         $dni = trim((string) $this->request->getVar('dni'));
         $city = trim((string) $this->request->getVar('city'));
+        $email = trim((string) $this->request->getVar('email'));
         $activeSwitch = $this->request->getVar('customer_offer_active') ? 1 : 0;
         $value = (float) parse_price_ar($this->request->getVar('customer_offer_value'));
         $description = trim((string) $this->request->getVar('customer_offer_description'));
@@ -466,7 +646,7 @@ class Customers extends BaseController
             ]);
         };
 
-        if ($id <= 0 || $phone === '' || $name === '' || $lastName === '' || $dni === '') {
+        if ($id <= 0 || $phone === '' || $name === '' || $lastName === '') {
             return $fail('Debe completar todos los campos obligatorios');
         }
 
@@ -483,7 +663,10 @@ class Customers extends BaseController
             return $fail('El cliente no existe');
         }
 
-        $phoneConflict = $this->findCustomerByPhoneVariants($phone, $id);
+        $currentPhone = $this->getCustomerOfferService()->normalizePhone($existingCustomer['phone'] ?? '');
+        $phoneConflict = $currentPhone !== '' && ltrim($currentPhone, '0') === ltrim($phone, '0')
+            ? null
+            : $this->findCustomerByPhoneVariants($phone, $id);
         if ($phoneConflict) {
             return $fail('El teléfono ya pertenece a otro cliente');
         }
@@ -533,6 +716,7 @@ class Customers extends BaseController
             'phone' => $phone,
             'offer' => $customerOfferActive,
             'city' => $city,
+            'email' => $email !== '' ? $email : null,
         ];
 
         try {
@@ -598,7 +782,7 @@ class Customers extends BaseController
                 'data' => [
                     'customer_id' => $id,
                 ],
-                'message' => 'Cliente editado exitosamente',
+                'message' => 'Cliente guardado exitosamente',
             ]);
         } catch (\Throwable $e) {
             if ($db->transStatus() === false) {
@@ -667,17 +851,33 @@ class Customers extends BaseController
 
     public function getCustomers()
     {
-        $limitParam = $this->request->getGet('limit');
-        $limit = is_numeric($limitParam) ? (int) $limitParam : 0;
-        if ($limit > 0) {
-            $limit = min($limit, 200);
-            $customers = $this->getDistinctCustomers($limit);
-        } else {
-            $customers = $this->getDistinctCustomers();
+        $search = trim((string) $this->request->getGet('search'));
+        $all = filter_var($this->request->getGet('all'), FILTER_VALIDATE_BOOLEAN);
+        $export = filter_var($this->request->getGet('export'), FILTER_VALIDATE_BOOLEAN);
+        $offer = $this->request->getGet('offer') === '1' ? 1 : null;
+        $perPage = $export ? 10000 : max(1, min(100, (int) ($this->request->getGet('per_page') ?: 25)));
+        $page = max(1, (int) ($this->request->getGet('page') ?: 1));
+        $offset = $export ? 0 : ($page - 1) * $perPage;
+        $total = $this->countDistinctCustomers($search, $offer, ! $all);
+        $customers = $this->getDistinctCustomers($perPage, $offer, $offset, $search, ! $all);
+
+        if ($export) {
+            return $this->response->setJSON($this->setResponse(null, null, $customers, 'Respuesta exitosa'));
         }
 
         try {
-            return $this->response->setJSON($this->setResponse(null, null, $customers, 'Respuesta exitosa'));
+            return $this->response->setJSON([
+                'error' => false,
+                'code' => null,
+                'data' => $customers,
+                'message' => 'Respuesta exitosa',
+                'pagination' => [
+                    'page' => $page,
+                    'per_page' => $perPage,
+                    'total' => $total,
+                    'total_pages' => max(1, (int) ceil($total / $perPage)),
+                ],
+            ]);
         } catch (\Exception $e) {
             return $this->response->setJSON($this->setResponse(404, true, null, $e->getMessage()));
         }
@@ -685,10 +885,30 @@ class Customers extends BaseController
 
     public function getCustomersWithOffer()
     {
-        $customers = $this->getDistinctCustomers(null, 1);
+        $export = filter_var($this->request->getGet('export'), FILTER_VALIDATE_BOOLEAN);
+        $page = max(1, (int) ($this->request->getGet('page') ?: 1));
+        $perPage = $export ? 10000 : max(1, min(100, (int) ($this->request->getGet('per_page') ?: 25)));
+        $search = trim((string) $this->request->getGet('search'));
+        $total = $this->countDistinctCustomers($search, 1);
+        $customers = $this->getDistinctCustomers($perPage, 1, $export ? 0 : ($page - 1) * $perPage, $search);
+
+        if ($export) {
+            return $this->response->setJSON($this->setResponse(null, null, $customers, 'Respuesta exitosa'));
+        }
 
         try {
-            return $this->response->setJSON($this->setResponse(null, null, $customers, 'Respuesta exitosa'));
+            return $this->response->setJSON([
+                'error' => false,
+                'code' => null,
+                'data' => $customers,
+                'message' => 'Respuesta exitosa',
+                'pagination' => [
+                    'page' => $page,
+                    'per_page' => $perPage,
+                    'total' => $total,
+                    'total_pages' => max(1, (int) ceil($total / $perPage)),
+                ],
+            ]);
         } catch (\Exception $e) {
             return $this->response->setJSON($this->setResponse(404, true, null, $e->getMessage()));
         }

@@ -8,9 +8,11 @@ const horarioDesde = document.getElementById('horarioDesde')
 const horarioHasta = document.getElementById('horarioHasta')
 const inputMonto = document.getElementById('inputMonto')
 const divMonto = document.getElementById('div-monto')
+const bookingDiscountStatus = document.getElementById('bookingDiscountStatus')
 const nombre = document.getElementById('nombre')
 const telefono = document.getElementById('telefono')
 const localidad = document.getElementById('localidad')
+const email = document.getElementById('email')
 const pagoReserva = document.getElementById('inputPagoReserva')
 const pagoTotal = document.getElementById('switchPagoTotal')
 const divTime = document.getElementById('div-time')
@@ -74,6 +76,12 @@ let closureLoadNoticeShown = false
 let closureInfo = { closed: false, scope: 'none', label: '', fecha: '', closedAll: false, closedFields: [] }
 let currentOccupiedSlots = []
 let timeBookingsRequestId = 0
+let customerLookupTimer = null
+let customerLookupAbortController = null
+let customerLookupSequence = 0
+
+const CUSTOMER_LOOKUP_DELAY = 1500
+const CUSTOMER_LOOKUP_TIMEOUT = 8000
 
 function renderServiceTypeOptions() {
     if (!serviceTypeSelect || bookingServices.length === 0) return
@@ -188,16 +196,29 @@ function setupLocalityAutocomplete(inputEl, datalistId) {
 
     const box = document.createElement('div')
     box.className = 'locality-suggestions'
+    let visibleItems = []
+    let highlightedIndex = -1
+
+    const highlight = (index) => {
+        highlightedIndex = index
+        Array.from(box.children).forEach((item, itemIndex) => {
+            item.classList.toggle('active', itemIndex === highlightedIndex)
+        })
+        const activeItem = box.children[highlightedIndex]
+        activeItem?.scrollIntoView({ block: 'nearest' })
+    }
 
     parent.appendChild(box)
 
     const render = (items) => {
+        visibleItems = items.slice(0, 8)
+        highlightedIndex = -1
         box.innerHTML = ''
-        if (!items || items.length === 0) {
+        if (visibleItems.length === 0) {
             box.style.display = 'none'
             return
         }
-        items.slice(0, 8).forEach((name) => {
+        visibleItems.forEach((name) => {
             const item = document.createElement('div')
             item.className = 'locality-suggestion-item'
             item.textContent = name
@@ -223,6 +244,40 @@ function setupLocalityAutocomplete(inputEl, datalistId) {
 
     inputEl.addEventListener('input', onInput)
     inputEl.addEventListener('focus', onInput)
+    inputEl.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowDown' && visibleItems.length > 0) {
+            event.preventDefault()
+            event.stopPropagation()
+            if (box.style.display === 'none') onInput()
+            if (visibleItems.length > 0) {
+                highlight(Math.min(highlightedIndex + 1, visibleItems.length - 1))
+            }
+            return
+        }
+
+        if (event.key === 'ArrowUp' && visibleItems.length > 0) {
+            event.preventDefault()
+            event.stopPropagation()
+            highlight(Math.max(highlightedIndex - 1, 0))
+            return
+        }
+
+        if (event.key === 'Escape') {
+            box.style.display = 'none'
+            highlightedIndex = -1
+            return
+        }
+
+        if (event.key === 'Enter') {
+            event.preventDefault()
+            event.stopPropagation()
+            const selected = visibleItems[highlightedIndex] || visibleItems[0] || inputEl.value.trim()
+            if (selected) inputEl.value = selected
+            box.style.display = 'none'
+            highlightedIndex = -1
+            nombre?.focus()
+        }
+    })
     inputEl.addEventListener('blur', () => {
         setTimeout(() => { box.style.display = 'none' }, 150)
     })
@@ -268,6 +323,7 @@ document.addEventListener('DOMContentLoaded', async (e) => {
 
     await refreshFieldsFromApi()
     updateServiceOptions()
+    divMonto?.classList.remove('d-none')
     await checkClosureStatus()
 
     if (closureWelcomeNotice) {
@@ -338,7 +394,10 @@ document.addEventListener('change', async (e) => {
             horarioDesde.selectedIndex = 0
             horarioHasta.selectedIndex = 0
 
+            currentOccupiedSlots = []
+            updateServiceOptions()
             await checkClosureStatus()
+            await getTimeFromBookings()
             await getAmount(selectCancha.value)
 
         } else if (e.target.id == 'horarioDesde') {
@@ -349,25 +408,20 @@ document.addEventListener('change', async (e) => {
             ensureHorarioHastaSelected(true)
             syncQuinchoSuggestion()
             inputMonto.value = 0
-            getAmount(selectCancha.value)
-            getTimeFromBookings()
-                .then(() => {
-                    ensureHorarioHastaSelected(true)
-                    syncQuinchoSuggestion()
-                    getAmount(selectCancha.value)
-                })
-                .catch(() => { })
+            await getTimeFromBookings()
+            ensureHorarioHastaSelected(true)
+            syncQuinchoSuggestion()
+            await getAmount(selectCancha.value)
 
         } else if (e.target.id == 'cancha') {
-            if (!sessionUserLogued) {
-                divMonto.classList.remove('d-none')
-            }
+            divMonto.classList.remove('d-none')
 
             updateTimeOptions()
-            getAmount(selectCancha.value)
             await getTimeFromBookings()
             await checkClosureStatus()
             updateAdditionalQuinchoVisibility()
+            ensureHorarioHastaSelected(true)
+            await getAmount(selectCancha.value)
 
         } else if (e.target.id == 'horarioHasta') {
             inputMonto.value = 0
@@ -390,18 +444,8 @@ document.addEventListener('change', async (e) => {
             getAmount(selectCancha.value)
 
         } else if (e.target.id == 'switchPagoTotal') {
-            const btnMpParcial = document.getElementById('checkout-btn-parcial')
-            const btnMpTotal = document.getElementById('checkout-btn-total')
-
             await syncPagoReservaInput(getCurrentTotalAmount())
-
-            if (pagoTotal.checked) {
-                btnMpParcial.style.display = 'none'
-                btnMpTotal.style.display = 'block'
-            } else {
-                btnMpParcial.style.display = 'block'
-                btnMpTotal.style.display = 'none'
-            }
+            prepareMercadoPagoStartButton()
         }
     }
 })
@@ -421,6 +465,7 @@ document.addEventListener('click', async (e) => {
                 horarioHasta: horarioHasta.value,
                 nombre: nombre.value,
                 telefono: normalizedPhone,
+                email: email?.value.trim() || '',
                 localidad: localidad ? localidad.value : '',
                 additionalQuincho: buildAdditionalQuinchoPayload(),
             }
@@ -432,6 +477,7 @@ document.addEventListener('click', async (e) => {
                 horarioHasta: horarioHasta.value,
                 nombre: nombre.value,
                 telefono: normalizedPhone,
+                email: email?.value.trim() || '',
                 localidad: localidad ? localidad.value : '',
                 monto: pagoReserva.value,
                 total: totalAmount,
@@ -462,6 +508,11 @@ document.addEventListener('click', async (e) => {
             if (fecha.value == '' || selectCancha.value == '' || horarioDesde.value == '' || horarioHasta.value == '' || nombre.value == '' || telefono.value == '') {
                 alert('Debe completar todos los campos obligatorios.')
                 return;
+            }
+            if (email?.value.trim() && !email.checkValidity()) {
+                alert('Ingresá un email válido para recibir la confirmación.')
+                email.focus()
+                return
             }
             if (!validateQuinchoAdditional(true)) {
                 return
@@ -536,15 +587,29 @@ document.addEventListener('click', async (e) => {
 
                 const rate = await getRate()
                 const refreshedQuote = await refreshCustomerOfferPreview({ showModal: false })
+                data.email = email?.value.trim() || data.email || ''
+                data.nombre = nombre?.value.trim() || data.nombre || ''
                 const totalAmount = refreshedQuote?.final_total ?? getCurrentTotalAmount()
-                const mpReady = await setScriptMP(totalAmount)
-                if (!mpReady) {
+                if (totalAmount <= 0) {
+                    data.monto = 0
+                    data.total = 0
+                    data.parcial = 0
+                    data.reservacion = 0
+                    data.pagoTotal = true
+                    data.metodoDePago = 'Sin cargo'
+                    await saveBooking(data)
                     return
                 }
                 modalIngresarPago.show()
                 pagoReserva.value = formatPriceAR(totalAmount * rate / 100)
+                prepareMercadoPagoStartButton()
             }
 
+        } else if (e.target.id == 'startMercadoPagoButton') {
+            const button = e.target
+            button.disabled = true
+            button.textContent = 'Preparando tu reserva y el pago…'
+            await setScriptMP(getCurrentTotalAmount())
         } else if (e.target.id == 'confirmBooking') {
             const amount = document.getElementById('adminBookingAmount')
             const paymentMethod = document.getElementById('adminPaymentMethod')
@@ -604,29 +669,122 @@ function checkSunday() {
 }
 
 
+function setCustomerLookupStatus(message = '', type = '') {
+    const status = document.getElementById('customerLookupStatus')
+    if (!status) return
+    status.textContent = message
+    status.className = `form-text customer-lookup-status${type ? ` text-${type}` : ''}`
+}
+
+function resetCustomerLookup() {
+    clearTimeout(customerLookupTimer)
+    customerLookupTimer = null
+    if (customerLookupAbortController) {
+        customerLookupAbortController.abort()
+        customerLookupAbortController = null
+    }
+    customerLookupSequence++
+    currentCustomer = null
+    currentBookingQuote = null
+    useOffer = false
+    if (nombre) {
+        nombre.value = ''
+        nombre.disabled = true
+    }
+    setCustomerLookupStatus('')
+}
+
+async function lookupCustomerNow() {
+    const phone = normalizePhone(telefono.value)
+    if (phone.length < 10 || phone.length > 11) return
+
+    if (customerLookupAbortController) customerLookupAbortController.abort()
+    const sequence = ++customerLookupSequence
+    const controller = new AbortController()
+    customerLookupAbortController = controller
+    const timeoutId = setTimeout(() => controller.abort(), CUSTOMER_LOOKUP_TIMEOUT)
+
+    setCustomerLookupStatus('Buscando cliente...')
+    try {
+        const quote = await refreshCustomerOfferPreview({ showModal: true, lookupSignal: controller.signal })
+        if (sequence !== customerLookupSequence) return
+        if (quote?.customer) {
+            nombre.disabled = true
+            setCustomerLookupStatus('Cliente encontrado.', 'success')
+        } else {
+            nombre.disabled = false
+            setCustomerLookupStatus('No encontramos el cliente. Completá el nombre para continuar.', 'warning')
+            nombre.focus()
+        }
+    } catch (error) {
+        if (controller.signal.aborted && sequence !== customerLookupSequence) return
+        console.error('Error al buscar cliente:', error)
+        if (sequence !== customerLookupSequence) return
+        nombre.disabled = false
+        setCustomerLookupStatus('No pudimos buscar el cliente. Completá el nombre para continuar.', 'warning')
+    } finally {
+        clearTimeout(timeoutId)
+        if (sequence === customerLookupSequence) {
+            customerLookupAbortController = null
+        }
+    }
+}
+
+function scheduleCustomerLookup(immediate = false) {
+    clearTimeout(customerLookupTimer)
+    if (customerLookupAbortController) {
+        customerLookupAbortController.abort()
+        customerLookupAbortController = null
+    }
+    customerLookupSequence++
+
+    const phone = normalizePhone(telefono.value)
+    if (phone.length < 10 || phone.length > 11) {
+        resetCustomerLookup()
+        return
+    }
+
+    setCustomerLookupStatus(immediate ? 'Buscando cliente...' : 'Esperando que termines de escribir...')
+    customerLookupTimer = setTimeout(lookupCustomerNow, immediate ? 0 : CUSTOMER_LOOKUP_DELAY)
+}
+
 telefono.addEventListener('input', async () => {
+    resetCustomerLookup()
     const phone = normalizePhone(telefono.value)
     if (phone.length >= 10 && phone.length <= 11) {
-        modalSpinner.show()
-        try {
-            await refreshCustomerOfferPreview({ showModal: true })
-        } catch (error) {
-            console.error('Error al validar telefono:', error)
-            await refreshCustomerOfferPreview({ showModal: false })
-        } finally {
-            setTimeout(() => { modalSpinner.hide() }, 300);
-        }
+        scheduleCustomerLookup()
     } else {
-        currentCustomer = null
-        currentBookingQuote = null
-        useOffer = false
         await refreshCustomerOfferPreview({ showModal: false })
     }
 })
 
+telefono.addEventListener('keydown', async (event) => {
+    if (event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        clearTimeout(customerLookupTimer)
+        customerLookupTimer = null
+        await lookupCustomerNow()
+        localidad?.focus()
+    }
+})
+
+nombre?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    event.stopPropagation()
+    const confirmationButton = document.getElementById('confirmarReserva') || document.getElementById('confirmarAdminReserva')
+    confirmationButton?.focus()
+    confirmationButton?.click()
+})
+
 async function deleteRejected() {
     try {
-        const response = await fetch(`${baseUrl}deleteRejected`);
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        const response = await fetch(`${baseUrl}deleteRejected`, {
+            method: 'POST',
+            headers: { 'X-CSRF-TOKEN': csrf, Accept: 'application/json' },
+        });
 
         const responseData = await response.json();
 
@@ -686,13 +844,27 @@ async function saveAdminBooking(data) {
     }
 }
 
+function prepareMercadoPagoStartButton() {
+    resetMercadoPagoButtons()
+    const partialContainer = document.getElementById('checkout-btn-parcial')
+    const totalContainer = document.getElementById('checkout-btn-total')
+    const target = pagoTotal?.checked ? totalContainer : partialContainer
+    if (!target) return
+    target.innerHTML = `<button type="button" class="btn btn-brand d-inline-flex align-items-center gap-2" id="startMercadoPagoButton"><img src="${baseUrl}public/assets/images/mercado-pago-oficial.svg" alt="Mercado Pago" width="30" height="24" style="display:block;object-fit:contain;background:#fff;border-radius:6px;padding:2px">Pagar con Mercado Pago</button>`
+    target.style.display = 'block'
+}
+
 async function setScriptMP(amount) {
     let preference = {}
 
     modalSpinner.show()
 
     try {
+        data.email = email?.value.trim() || data.email || ''
+        data.nombre = nombre?.value.trim() || data.nombre || ''
         const refreshedQuote = await refreshCustomerOfferPreview({ showModal: false })
+        data.email = email?.value.trim() || data.email || ''
+        data.nombre = nombre?.value.trim() || data.nombre || ''
         const finalAmount = refreshedQuote?.final_total ?? amount ?? getCurrentTotalAmount()
         data.total = finalAmount
         preference = {
@@ -704,26 +876,25 @@ async function setScriptMP(amount) {
             locale: "es-AR"
         })
         resetMercadoPagoButtons()
+        const sdkContainer = prepareMercadoPagoSdkContainer()
+        const preferenceId = pagoTotal.checked
+            ? preferences.preferenceIdTotal
+            : preferences.preferenceIdParcial
 
         mp.checkout({
             preference: {
-                id: preferences.preferenceIdParcial
+                id: preferenceId
             },
             render: {
-                container: '#checkout-btn-parcial',
+                container: '#mercadoPagoSdkCheckout',
                 label: 'Pagar con Mercado Pago'
             }
         })
 
-        mp.checkout({
-            preference: {
-                id: preferences.preferenceIdTotal
-            },
-            render: {
-                container: '#checkout-btn-total',
-                label: 'Pagar con Mercado Pago'
-            }
-        })
+        // El primer clic crea la reserva y renderiza el botón real de MP.
+        // Se renderiza en un contenedor técnico oculto para que el cliente
+        // vea y use un único botón durante todo el circuito.
+        await openRenderedMercadoPagoCheckout(sdkContainer)
 
         data.preferenceIdParcial = preferences.preferenceIdParcial,
             data.preferenceIdTotal = preferences.preferenceIdTotal
@@ -764,6 +935,56 @@ async function setScriptMP(amount) {
     } finally {
         modalSpinner.hide()
     }
+}
+
+function openRenderedMercadoPagoCheckout(container) {
+    if (!container) return Promise.resolve(false)
+
+    return new Promise((resolve) => {
+        let finished = false
+        let observer = null
+        let timeoutId = null
+
+        const finish = (opened) => {
+            if (finished) return
+            finished = true
+            observer?.disconnect()
+            if (timeoutId) clearTimeout(timeoutId)
+            resolve(opened)
+        }
+
+        const openButton = () => {
+            const button = container.querySelector('button:not(#startMercadoPagoButton), [role="button"]')
+            if (!button) return false
+            button.click()
+            finish(true)
+            return true
+        }
+
+        if (openButton()) return
+
+        observer = new MutationObserver(() => openButton())
+        observer.observe(container, { childList: true, subtree: true })
+        timeoutId = setTimeout(() => finish(false), 5000)
+    })
+}
+
+function prepareMercadoPagoSdkContainer() {
+    let container = document.getElementById('mercadoPagoSdkCheckout')
+    if (!container) {
+        container = document.createElement('div')
+        container.id = 'mercadoPagoSdkCheckout'
+        container.setAttribute('aria-hidden', 'true')
+        container.style.position = 'fixed'
+        container.style.left = '-10000px'
+        container.style.top = '0'
+        container.style.width = '1px'
+        container.style.height = '1px'
+        container.style.overflow = 'hidden'
+        document.body.appendChild(container)
+    }
+    container.innerHTML = ''
+    return container
 }
 
 function normalizeTimeValue(value) {
@@ -837,6 +1058,10 @@ function isNocturnalBooking(nocturnalTime) {
 
 function getCurrentBlockMinutes() {
     const selected = getFieldById(selectCancha?.value)
+    const startMinutes = horarioDesde?.value ? timeToMinutes(horarioDesde.value) : null
+    if (selected && startMinutes !== null) {
+        return getFieldDurationForStart(selected, startMinutes)
+    }
     if (selected?.duration_minutes) return Number(selected.duration_minutes)
     if (selected?.block_minutes) return Number(selected.block_minutes)
     return 60
@@ -844,6 +1069,11 @@ function getCurrentBlockMinutes() {
 
 function getCurrentSlotIntervalMinutes() {
     const selected = getFieldById(selectCancha?.value) || getFieldsByService(getSelectedServiceType())[0]
+    const duration = Number(selected?.duration_minutes || selected?.block_minutes || 0)
+    // La duración del turno puede ser de 90 minutos, pero los horarios se
+    // ofrecen cada media hora para que el cliente pueda elegir 18:00, 18:30,
+    // 19:00, etc. La hora de finalización se calcula con la duración real.
+    if (duration === 90) return 30
     if (selected?.slot_interval_minutes) return Number(selected.slot_interval_minutes)
     if (selected?.booking_interval_minutes) return Number(selected.booking_interval_minutes)
     return getCurrentBlockMinutes()
@@ -870,7 +1100,50 @@ function fillTimeSelect(select, values, placeholder = 'Seleccionar') {
     if (previous && values.includes(previous)) select.value = previous
 }
 
+function getFieldAvailabilityWindows(field) {
+        if (!field?.variable_duration_by_schedule) return []
+    return Array.isArray(field?.availability_windows) ? field.availability_windows : []
+}
+
+function getFieldAvailabilityWindowForStart(field, startMinutes) {
+    return getFieldAvailabilityWindows(field).find(window => {
+        const from = timeToMinutes(window.start_time)
+        const until = timeToMinutes(window.end_time)
+        return startMinutes >= from && startMinutes < until
+    }) || null
+}
+
+function getFieldDurationForStart(field, startMinutes) {
+    const window = getFieldAvailabilityWindowForStart(field, startMinutes)
+    return Number(window?.duration_minutes || field?.duration_minutes || field?.block_minutes || 60)
+}
+
+function isStartInsideFieldAvailability(field, startMinutes, blockMinutes) {
+    const windows = getFieldAvailabilityWindows(field)
+    if (windows.length === 0) return true
+    return windows.some(window => {
+        const from = timeToMinutes(window.start_time)
+        const until = timeToMinutes(window.end_time)
+        return startMinutes >= from && startMinutes + blockMinutes <= until
+    })
+}
+
 function buildStartTimes(blockMinutes, stepMinutes = blockMinutes) {
+    const field = getFieldById(selectCancha?.value)
+    const windows = getFieldAvailabilityWindows(field)
+    if (windows.length > 0) {
+        const values = []
+        windows.forEach(window => {
+            const start = timeToMinutes(window.start_time)
+            const end = timeToMinutes(window.end_time)
+            const windowDuration = Number(window.duration_minutes || field?.duration_minutes || blockMinutes)
+            const windowStep = Number(window.slot_interval_minutes || windowDuration)
+            for (let current = start; current + windowDuration <= end; current += windowStep) {
+                values.push(minutesToTime(current))
+            }
+        })
+        return [...new Set(values)].sort((a, b) => timeToMinutes(a) - timeToMinutes(b))
+    }
     const start = getOpeningStartMinutes()
     const end = getOpeningEndMinutes()
     const values = []
@@ -884,11 +1157,19 @@ function updateTimeOptions() {
     const block = getCurrentBlockMinutes()
     const starts = buildStartTimes(block, getCurrentSlotIntervalMinutes())
     const selectedFieldId = selectCancha?.value || ''
+    const selectedField = getFieldById(selectedFieldId)
     const availableStarts = selectedFieldId
-        ? starts.filter(start => isSlotAvailable(selectedFieldId, start, minutesToTime(timeToMinutes(start) + block)))
+        ? starts.filter(start => {
+            const startMinutes = timeToMinutes(start)
+            const duration = getFieldDurationForStart(selectedField, startMinutes)
+            return isStartInsideFieldAvailability(selectedField, startMinutes, duration) && isSlotAvailable(selectedFieldId, start, minutesToTime(startMinutes + duration))
+        })
         : starts
     fillTimeSelect(horarioDesde, availableStarts)
-    fillTimeSelect(horarioHasta, availableStarts.map(t => minutesToTime(timeToMinutes(t) + block)))
+    const untilOptions = selectedFieldId
+        ? availableStarts.map(start => minutesToTime(timeToMinutes(start) + getFieldDurationForStart(selectedField, timeToMinutes(start))))
+        : availableStarts.map(start => minutesToTime(timeToMinutes(start) + block))
+    fillTimeSelect(horarioHasta, [...new Set(untilOptions)])
     ensureHorarioHastaSelected()
     if (quinchoDesde && quinchoHasta) {
         const hourlyStarts = buildStartTimes(60)
@@ -964,7 +1245,7 @@ function updateServiceOptions() {
         option.dataset.slotIntervalMinutes = field.slot_interval_minutes || field.booking_interval_minutes || field.duration_minutes || field.block_minutes || 60
         option.dataset.openingTime = field.opening_time || ''
         option.dataset.closingTime = field.closing_time || ''
-        option.textContent = `${field.name} - ${minutesToHuman(field.duration_minutes || field.block_minutes || 60)}`
+        option.textContent = `${field.name} - ${field.variable_duration_by_schedule ? 'Duración variable' : minutesToHuman(field.duration_minutes || field.block_minutes || 60)}`
         selectCancha.appendChild(option)
     })
     if (selected && Array.from(selectCancha.options).some(opt => opt.value === selected)) {
@@ -1158,9 +1439,11 @@ async function cancelPendingMpReservation() {
         }
 
         const hasIdentifiers = cancelPayload.bookingId || cancelPayload.preferenceIdParcial || cancelPayload.preferenceIdTotal
-        const hasSlotData = cancelPayload.fecha && cancelPayload.cancha && cancelPayload.horarioDesde && cancelPayload.horarioHasta
-        if (!hasIdentifiers && !hasSlotData) {
-            return false
+        // Antes de iniciar Mercado Pago todavía no existe una reserva del
+        // circuito público. Volver en ese punto solo debe cerrar el modal;
+        // nunca cancelar otra reserva usando únicamente fecha y horario.
+        if (!hasIdentifiers) {
+            return true
         }
 
         const response = await fetch(`${baseUrl}cancelPendingMpReservation`, {
@@ -1274,6 +1557,7 @@ async function getAmount(field = "1") {
                 final_total: 0
             }
             useOffer = false
+            updateBookingDiscountStatus(currentBookingQuote)
             await syncPagoReservaInput(0)
             return
         }
@@ -1282,6 +1566,7 @@ async function getAmount(field = "1") {
     } catch (error) {
         console.error('Error:', error);
         inputMonto.value = 0
+        updateBookingDiscountStatus({ original_total: 0, discount_total: 0, final_total: 0 })
     }
 }
 
@@ -1360,6 +1645,25 @@ function getCurrentTotalAmount() {
     return parsePriceAR(inputMonto.value || 0)
 }
 
+function updateBookingDiscountStatus(quote) {
+    if (!bookingDiscountStatus) return
+
+    const original = Number(quote?.original_total || 0)
+    const discount = Number(quote?.discount_total || 0)
+    const finalAmount = Number(quote?.final_total || 0)
+
+    bookingDiscountStatus.className = 'form-text booking-discount-status'
+    if (discount > 0) {
+        bookingDiscountStatus.classList.add('text-success')
+        bookingDiscountStatus.textContent = `Descuento aplicado: -${formatPriceAR(discount)} · Total final: ${formatPriceAR(finalAmount)}`
+    } else if (original > 0) {
+        bookingDiscountStatus.classList.add('text-muted')
+        bookingDiscountStatus.textContent = 'Sin descuento aplicado'
+    } else {
+        bookingDiscountStatus.textContent = ''
+    }
+}
+
 async function syncPagoReservaInput(totalAmount) {
     if (!pagoReserva) return
     const rate = await getRate()
@@ -1390,7 +1694,7 @@ function renderOfferModal(quote) {
         const label = escapeHtml(item.label || 'Item')
         const original = formatPriceAR(item.original_amount || item.baseAmount || 0)
         const discount = Number(item.discount_amount || 0)
-        const finalAmount = formatPriceAR(item.final_amount || item.original_amount || item.baseAmount || 0)
+        const finalAmount = formatPriceAR(item.final_amount ?? item.original_amount ?? item.baseAmount ?? 0)
         const discountHtml = discount > 0
             ? `<span class="text-success fw-semibold">- ${formatPriceAR(discount)}</span>`
             : '<span class="text-muted">Sin descuento</span>'
@@ -1450,8 +1754,9 @@ function renderOfferModal(quote) {
     ofertaModal.show()
 }
 
-async function refreshCustomerOfferPreview({ showModal = false } = {}) {
+async function refreshCustomerOfferPreview({ showModal = false, lookupSignal = null } = {}) {
     const phone = normalizePhone(telefono?.value || '')
+    const enteredEmail = email?.value.trim() || ''
     const baseItems = await buildBookingBaseItems()
 
     if (baseItems.length === 0) {
@@ -1467,6 +1772,7 @@ async function refreshCustomerOfferPreview({ showModal = false } = {}) {
         }
         useOffer = false
         inputMonto.value = 0
+        updateBookingDiscountStatus(currentBookingQuote)
         await syncPagoReservaInput(0)
         lastOfferModalKey = ''
         return currentBookingQuote
@@ -1499,6 +1805,7 @@ async function refreshCustomerOfferPreview({ showModal = false } = {}) {
         currentBookingQuote = fallbackQuote
         useOffer = false
         inputMonto.value = formatPriceAR(baseTotal)
+        updateBookingDiscountStatus(currentBookingQuote)
         await syncPagoReservaInput(baseTotal)
         lastOfferModalKey = ''
         return currentBookingQuote
@@ -1506,12 +1813,16 @@ async function refreshCustomerOfferPreview({ showModal = false } = {}) {
 
     let customer = currentCustomer
     if (!customer || normalizePhone(customer.phone || '') !== phone) {
-        customer = await getCustomer(phone)
+        customer = await getCustomer(phone, lookupSignal)
         currentCustomer = customer
     }
 
     if (customer) {
         nombre.value = customer.name || ''
+        // Si el cliente histórico todavía no tiene email, conservar el que
+        // acaba de ingresar en esta reserva en vez de borrarlo.
+        if (email && customer.email) email.value = customer.email
+        else if (email && enteredEmail) email.value = enteredEmail
         if (localidad) {
             localidad.value = customer.city || ''
         }
@@ -1519,7 +1830,9 @@ async function refreshCustomerOfferPreview({ showModal = false } = {}) {
         currentCustomer = null
         currentBookingQuote = fallbackQuote
         useOffer = false
+        nombre.disabled = false
         inputMonto.value = formatPriceAR(baseTotal)
+        updateBookingDiscountStatus(currentBookingQuote)
         await syncPagoReservaInput(baseTotal)
         lastOfferModalKey = ''
         return currentBookingQuote
@@ -1547,7 +1860,7 @@ async function refreshCustomerOfferPreview({ showModal = false } = {}) {
     })
 
     const discountTotal = quoteItems.reduce((sum, item) => sum + Number(item.discount_amount || 0), 0)
-    const finalTotal = quoteItems.reduce((sum, item) => sum + Number(item.final_amount || item.original_amount || 0), 0)
+    const finalTotal = quoteItems.reduce((sum, item) => sum + Number(item.final_amount ?? item.original_amount ?? 0), 0)
 
     currentBookingQuote = {
         applicable: discountTotal > 0,
@@ -1560,6 +1873,7 @@ async function refreshCustomerOfferPreview({ showModal = false } = {}) {
     }
     useOffer = discountTotal > 0
     inputMonto.value = formatPriceAR(finalTotal)
+    updateBookingDiscountStatus(currentBookingQuote)
     await syncPagoReservaInput(finalTotal)
 
     if (showModal && discountTotal > 0) {
@@ -1594,6 +1908,7 @@ async function getNocturnalTime() {
         }
     } catch (error) {
         console.error('Error:', error);
+        if (signal?.aborted) throw error
         return null
     }
 }
@@ -1684,6 +1999,16 @@ async function saveBooking(data) {
             return
         }
 
+        modalConfirmarReserva.hide()
+        modalResult.show()
+        contentBookingResult.innerHTML = `
+            <div class="modal-body modalResultPayment d-flex justify-content-center align-items-center flex-column text-center">
+                <h4 class="mb-4">Reserva confirmada</h4>
+                <p class="mb-3">La reserva se registró sin cargo.</p>
+                <i class="fa-regular fa-circle-check fa-2xl"></i>
+            </div>`
+        setTimeout(() => location.reload(), 1800)
+
     } catch (error) {
         console.error('Error:', error);
         throw error;
@@ -1720,9 +2045,9 @@ async function fetchFormInfo(data) {
     }
 }
 
-async function getCustomer(phone) {
+async function getCustomer(phone, signal = null) {
     try {
-        const response = await fetch(`${baseUrl}getCustomer/${phone}`);
+        const response = await fetch(`${baseUrl}getCustomer/${phone}`, signal ? { signal } : undefined);
 
         const responseData = await response.json();
 
@@ -1758,6 +2083,7 @@ async function fillModal(data) {
 
     const fecha = convertDateFormat(data.data.fecha)
     const localidadValue = data.data.localidad ? `<li><i class="fa-solid fa-location-dot"></i> <b>Localidad:</b> ${data.data.localidad}</li>` : ''
+    const emailValue = data.data.email ? `<li><i class="fa-solid fa-envelope"></i> <b>Email:</b> ${data.data.email}</li>` : ''
     const additional = buildAdditionalQuinchoPayload()
     const duration = timeToMinutes(data.data.horarioHasta) > timeToMinutes(data.data.horarioDesde)
         ? timeToMinutes(data.data.horarioHasta) - timeToMinutes(data.data.horarioDesde)
@@ -1768,6 +2094,17 @@ async function fillModal(data) {
             : timeToMinutes(additional.horarioHasta) + 1440 - timeToMinutes(additional.horarioDesde))
         : 0
     const additionalText = additional ? `<li><i class="fa-solid fa-plus"></i> <b>Adicional:</b> Quincho de ${additional.horarioDesde} a ${additional.horarioHasta} (${minutesToHuman(additionalDuration)})</li>` : ''
+    const quote = currentBookingQuote || {}
+    const discount = Number(quote.discount_total || 0)
+    const originalAmount = Number(quote.original_total || parsePriceAR(amount))
+    const finalAmount = Number(quote.final_total || parsePriceAR(amount))
+    const firstDiscount = Array.isArray(quote.items)
+        ? quote.items.find(item => Number(item.discount_amount || 0) > 0)
+        : null
+    const discountPercentage = Number(firstDiscount?.offer?.value || 0) || (originalAmount > 0 ? Math.round((discount / originalAmount) * 100) : 0)
+    const amountSummary = discount > 0
+        ? `<li><i class="fa-regular fa-money-bill-1"></i> <b>Reserva:</b> ${formatPriceAR(originalAmount)} · <b>DTO ${discountPercentage}%:</b> -${formatPriceAR(discount)} = <b>${formatPriceAR(finalAmount)}</b></li>`
+        : `<li><i class="fa-regular fa-money-bill-1"></i> <b>Monto:</b> ${amount}</li>`
 
     if (sessionUserLogued) {
         info =
@@ -1778,9 +2115,11 @@ async function fillModal(data) {
             <li><i class="fa-solid fa-clock"></i> <b>Horario:</b> ${normalizeTimeValue(data.data.horarioDesde)} a ${normalizeTimeValue(data.data.horarioHasta)}</li>
             <li><i class="fa-regular fa-hourglass-half"></i> <b>Duración:</b> ${minutesToHuman(duration)}</li>
             ${additionalText}
+            ${amountSummary}
             <li><i class="fa-solid fa-user"></i> <b>Nombre:</b> ${data.data.nombre}</li>
             <li><i class="fa-solid fa-phone"></i> <b>Telefono:</b> ${data.data.telefono}</li>
             ${localidadValue}
+            ${emailValue}
         </ul>
         `;
     } else {
@@ -1792,10 +2131,11 @@ async function fillModal(data) {
             <li><i class="fa-solid fa-clock"></i> <b>Horario:</b> ${normalizeTimeValue(data.data.horarioDesde)} a ${normalizeTimeValue(data.data.horarioHasta)}</li>
             <li><i class="fa-regular fa-hourglass-half"></i> <b>Duración:</b> ${minutesToHuman(duration)}</li>
             ${additionalText}
-            <li><i class="fa-regular fa-money-bill-1"></i> <b>Monto:</b> ${amount}</li>
+            ${amountSummary}
             <li><i class="fa-solid fa-user"></i> <b>Nombre:</b> ${data.data.nombre}</li>
             <li><i class="fa-solid fa-phone"></i> <b>Telefono:</b> ${data.data.telefono}</li>
             ${localidadValue}
+            ${emailValue}
         </ul>
         `;
     }
@@ -2059,7 +2399,14 @@ async function getFieldForTimeBookings(timeBookings) {
     if (horarioDesde.value && horarioHasta.value) {
         Array.from(selectCancha.options).forEach((option) => {
             if (!option.value) return
-            if (!isSlotAvailable(option.value, horarioDesde.value, horarioHasta.value)) {
+            const field = getFieldById(option.value)
+            const startMinutes = timeToMinutes(horarioDesde.value)
+            const endMinutes = timeToMinutes(horarioHasta.value)
+            const duration = endMinutes > startMinutes
+                ? endMinutes - startMinutes
+                : endMinutes + 1440 - startMinutes
+            const fitsAvailability = !field || isStartInsideFieldAvailability(field, startMinutes, duration)
+            if (!fitsAvailability || !isSlotAvailable(option.value, horarioDesde.value, horarioHasta.value)) {
                 option.remove()
             }
         })
@@ -2155,10 +2502,14 @@ async function buildSingleItemBaseQuote(fieldId, from, until, isAdditional = fal
 
     const nocturnalTime = await getNocturnalTime()
     const isNight = isNocturnalBooking(nocturnalTime)
-    const perBlockAmount = isNight
-        ? (Number(selectedField.ilumination_value || 0) > 0 ? Number(selectedField.ilumination_value || 0) : Number(selectedField.value || 0))
-        : Number(selectedField.value || 0)
-    const blockMinutes = Number(selectedField.duration_minutes || selectedField.block_minutes || selectedField.slot_interval_minutes || selectedField.booking_interval_minutes || 60)
+    const activeWindow = getFieldAvailabilityWindowForStart(selectedField, timeToMinutes(from))
+    const windowPrice = Number(activeWindow?.price || 0)
+    const basePrice = windowPrice > 0
+        ? windowPrice
+        : Number(selectedField.value ?? selectedField.price ?? selectedField.amount ?? 0)
+    const nightPrice = Number(selectedField.ilumination_value ?? selectedField.night_value ?? selectedField.price_light ?? 0)
+    const perBlockAmount = windowPrice > 0 ? windowPrice : (isNight && nightPrice > 0 ? nightPrice : basePrice)
+    const blockMinutes = Number(activeWindow?.duration_minutes || selectedField.duration_minutes || selectedField.block_minutes || selectedField.slot_interval_minutes || selectedField.booking_interval_minutes || 60)
     const baseAmount = calculateSingleItemAmount(from, until, perBlockAmount, blockMinutes)
 
     return {

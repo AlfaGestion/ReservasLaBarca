@@ -160,11 +160,13 @@
                     <input type="text" class="form-control" name="inputMonto" id="inputMonto" value="0" aria-label="name">
                     <label for="inputMonto">Monto</label>
                 </div>
+                <div id="bookingDiscountStatus" class="form-text booking-discount-status mb-3" aria-live="polite"></div>
 
                 <div class="form-floating flex-nowrap mb-3 d-flex align-items-center justify-content-center flex-row">
                     <input type="number" class="form-control" name="telefono" id="telefono" placeholder="Ingrese el teléfono" aria-label="name">
                     <label for="telefono">Teléfono</label>
                 </div>
+                <div id="customerLookupStatus" class="form-text customer-lookup-status" aria-live="polite"></div>
 
                 <div class="form-floating flex-nowrap mb-3">
                     <input type="text" class="form-control" name="localidad" id="localidad" placeholder="Ingrese la localidad" aria-label="localidad" autocomplete="off" spellcheck="false">
@@ -207,6 +209,24 @@
 </div>
 
 
+<div class="card mt-4 mb-4 border-warning d-none" id="legacyPendingBookingSlotsCard">
+    <div class="card-body">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+                <h6 class="mb-1">Bloqueos temporales</h6>
+                <small class="text-muted">Horarios reservados provisoriamente mientras se confirma el pago. Se liberan al vencer.</small>
+            </div>
+            <span class="badge text-bg-warning" id="legacyPendingBookingSlotsCount">0</span>
+        </div>
+        <div class="table-responsive mt-3">
+            <table class="table table-sm align-middle mb-0">
+                <thead><tr><th>Fecha</th><th>Cancha</th><th>Horario</th><th>Reserva</th><th>Vence</th></tr></thead>
+                <tbody id="legacyPendingBookingSlotsBody"><tr><td colspan="5" class="text-muted">No hay bloqueos temporales vigentes.</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
 <div class="table-responsive">
     <table class="table align-middle table-striped-columns mt-2">
         <thead>
@@ -236,9 +256,9 @@
     </table>
 </div>
 
-<hr class="my-4">
-<h6 class="mb-2">Canceladas / pagos no aprobados</h6>
-<div class="table-responsive">
+<hr class="my-4 d-none">
+<h6 class="mb-2 d-none">Canceladas / pagos no aprobados</h6>
+<div class="table-responsive d-none">
     <table class="table align-middle table-striped-columns mt-2">
         <thead>
             <tr>
@@ -260,7 +280,7 @@
                 <th scope="col">Acciones</th>
             </tr>
         </thead>
-        <tbody class="divBookingIssues"></tbody>
+        <tbody class="divBookingIssuesLegacy"></tbody>
     </table>
 </div>
 

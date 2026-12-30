@@ -114,6 +114,7 @@ class FieldsModel extends Model
         $durationMinutes = (int)($service['duration_minutes'] ?? $service['minimum_duration_minutes'] ?? $field['block_minutes'] ?? 60);
         $intervalMinutes = (int)($service['slot_interval_minutes'] ?? $service['booking_interval_minutes'] ?? $durationMinutes);
         $field['duration_minutes'] = $durationMinutes;
+        $field['variable_duration_by_schedule'] = (int)($service['variable_duration_by_schedule'] ?? 0);
         $field['slot_interval_minutes'] = $intervalMinutes;
         $field['block_minutes'] = $durationMinutes;
         $field['booking_interval_minutes'] = $intervalMinutes;
@@ -128,6 +129,14 @@ class FieldsModel extends Model
         $field['offer_start_date'] = $service['offer_start_date'] ?? null;
         $field['offer_end_date'] = $service['offer_end_date'] ?? null;
 
+        $field['availability_windows'] = $db->tableExists('field_availability_windows')
+            ? $db->table('field_availability_windows')
+                ->where('field_id', (int) $field['id'])
+                ->where('active', 1)
+                ->orderBy('start_time', 'ASC')
+                ->get()->getResultArray()
+            : [];
+
         if ($db->tableExists('service_prices')) {
             $price = $db->table('service_prices')
                 ->where('service_id', $service['id'])
@@ -135,7 +144,7 @@ class FieldsModel extends Model
                 ->orderBy('id', 'DESC')
                 ->get()
                 ->getRowArray();
-            if ($price && (float)($price['base_price'] ?? 0) > 0) {
+            if ($price && (float)($price['base_price'] ?? 0) > 0 && (float)($field['value'] ?? 0) <= 0) {
                 $field['value'] = (float)$price['base_price'];
                 $field['charge_type'] = $price['charge_type'] ?? null;
                 $field['deposit_price'] = $price['deposit_price'] ?? null;

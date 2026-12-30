@@ -341,7 +341,7 @@ class Bookings extends BaseController
         ];
     }
 
-    private function bookingEmailHtml(array $booking, string $fieldName, string $serviceColor, string $fecha, string $horario, string $duracion, string $localidad): string
+    private function bookingEmailHtml(array $booking, string $fieldName, string $serviceColor, string $fecha, string $horario, string $duracion, string $localidad, string $title = 'Nueva reserva recibida', string $subtitle = 'Detalle completo de la operación'): string
     {
         $cliente = htmlspecialchars((string)($booking['name'] ?? 'N/D'), ENT_QUOTES, 'UTF-8');
         $telefono = htmlspecialchars((string)($booking['phone'] ?? 'N/D'), ENT_QUOTES, 'UTF-8');
@@ -356,21 +356,39 @@ class Bookings extends BaseController
         $detalle = htmlspecialchars((string)($booking['description'] ?? 'Reserva'), ENT_QUOTES, 'UTF-8');
 
         return "
-        <div style=\"margin:0;padding:24px;background:#f3f6fb;font-family:Segoe UI,Arial,sans-serif;color:#1f2937;\">
+        <!doctype html>
+        <html lang=\"es\">
+        <head>
+            <meta charset=\"UTF-8\">
+            <meta name=\"color-scheme\" content=\"light\">
+            <meta name=\"supported-color-schemes\" content=\"light\">
+            <style>
+                :root { color-scheme: light only; }
+                html, body { background-color: #f3f6fb !important; color: #1f2937 !important; -webkit-text-size-adjust: 100%; }
+                @media (prefers-color-scheme: dark) {
+                    html, body { background-color: #f3f6fb !important; color: #1f2937 !important; }
+                    .booking-email-card { background-color: #ffffff !important; color: #1f2937 !important; }
+                    .booking-email-muted { color: #6b7280 !important; }
+                    .booking-email-content, .booking-email-details, .booking-email-details td { background-color: #ffffff !important; color: #1f2937 !important; }
+                }
+            </style>
+        </head>
+        <body style=\"margin:0;padding:0;background-color:#f3f6fb;color:#1f2937;\">
+        <div style=\"margin:0;padding:24px;background-color:#f3f6fb;font-family:Segoe UI,Arial,sans-serif;color:#1f2937;\">
             <table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"max-width:680px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e5e7eb;\">
                 <tr>
-                    <td style=\"padding:22px 24px;background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#ffffff;\">
-                        <div style=\"font-size:22px;font-weight:700;\">Nueva reserva recibida</div>
-                        <div style=\"font-size:13px;opacity:.9;margin-top:4px;\">Detalle completo de la operación</div>
+                    <td bgcolor=\"#f09424\" style=\"padding:22px 24px;background:#f09424 !important;color:#111827 !important;\">
+                        <div style=\"font-size:22px;font-weight:700;color:#111827 !important;\">{$title}</div>
+                        <div style=\"font-size:13px;margin-top:4px;color:#111827 !important;\">{$subtitle}</div>
                     </td>
                 </tr>
                 <tr>
-                    <td style=\"padding:20px 24px;\">
+                    <td class=\"booking-email-content\" style=\"padding:20px 24px;background-color:#ffffff;color:#1f2937;\">
                         <div style=\"margin-bottom:14px;\">
                             <span style=\"display:inline-block;background:{$serviceColor};color:#fff;padding:8px 12px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.3px;\">{$tipoReserva}</span>
                         </div>
-                        <table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"font-size:14px;border-collapse:collapse;\">
-                            <tr><td style=\"padding:8px 0;color:#6b7280;\">Cliente</td><td style=\"padding:8px 0;font-weight:600;\">{$cliente}</td></tr>
+                        <table class=\"booking-email-details\" role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"font-size:14px;border-collapse:collapse;background-color:#ffffff;color:#1f2937;\">
+                            <tr><td class=\"booking-email-muted\" style=\"padding:8px 0;color:#6b7280;\">Cliente</td><td style=\"padding:8px 0;font-weight:600;color:#1f2937;\">{$cliente}</td></tr>
                             <tr><td style=\"padding:8px 0;color:#6b7280;\">Teléfono</td><td style=\"padding:8px 0;font-weight:600;\">{$telefono}</td></tr>
                             <tr><td style=\"padding:8px 0;color:#6b7280;\">Localidad</td><td style=\"padding:8px 0;font-weight:600;\">{$localidadLabel}</td></tr>
                             <tr><td style=\"padding:8px 0;color:#6b7280;\">Fecha</td><td style=\"padding:8px 0;font-weight:600;\">{$fechaLabel}</td></tr>
@@ -384,7 +402,9 @@ class Bookings extends BaseController
                     </td>
                 </tr>
             </table>
-        </div>";
+        </div>
+        </body>
+        </html>";
     }
 
     private function logAdminAction(string $action, string $entityType, $entityId, $oldData = null, $newData = null): void
@@ -513,9 +533,34 @@ class Bookings extends BaseController
                 $until += 24 * 60;
             }
             $duration = $until - $from;
-            $blockMinutes = (int)($field['duration_minutes'] ?? $field['block_minutes'] ?? $field['slot_interval_minutes'] ?? $field['booking_interval_minutes'] ?? 60);
+            $activeWindow = null;
+            $fieldAvailabilityWindows = !empty($field['variable_duration_by_schedule']) ? ($field['availability_windows'] ?? []) : [];
+            foreach ($fieldAvailabilityWindows as $window) {
+                $windowFrom = $bookingSlotsModel->timeToMinutes($window['start_time'] ?? '00:00');
+                $windowUntil = $bookingSlotsModel->timeToMinutes($window['end_time'] ?? '00:00');
+                if ($from >= $windowFrom && $from < $windowUntil) {
+                    $activeWindow = $window;
+                    break;
+                }
+            }
+            $blockMinutes = (int)($activeWindow['duration_minutes'] ?? $field['duration_minutes'] ?? $field['block_minutes'] ?? $field['slot_interval_minutes'] ?? $field['booking_interval_minutes'] ?? 60);
             if ($duration <= 0 || $duration !== max(1, $blockMinutes)) {
                 return 'La duración seleccionada no es válida para el servicio.';
+            }
+            $availabilityWindows = $fieldAvailabilityWindows;
+            if ($availabilityWindows !== []) {
+                $insideWindow = false;
+                foreach ($availabilityWindows as $window) {
+                    $windowFrom = $bookingSlotsModel->timeToMinutes($window['start_time'] ?? '00:00');
+                    $windowUntil = $bookingSlotsModel->timeToMinutes($window['end_time'] ?? '00:00');
+                    if ($from >= $windowFrom && $until <= $windowUntil) {
+                        $insideWindow = true;
+                        break;
+                    }
+                }
+                if (! $insideWindow) {
+                    return 'El horario seleccionado está fuera de la franja disponible para la cancha.';
+                }
             }
             if (AvailabilityService::isReservationInPast($item['fecha'], $item['horarioDesde'])) {
                 return 'No se puede reservar en una fecha u horario ya pasados.';
@@ -603,6 +648,7 @@ class Bookings extends BaseController
                 $email->setMessage($message);
 
                 if ($email->send()) {
+                    log_message('info', 'Email de reserva enviado a los destinatarios internos configurados.');
                     return true;
                 }
 
@@ -644,21 +690,13 @@ class Bookings extends BaseController
         return false;
     }
 
-    private function sendBookingEmail($bookingId)
+    private function sendBookingEmail($bookingId, string $subjectSuffix = '')
     {
         $configModel = new ConfigModel();
         $toRow = $configModel->where('clave', 'email_reservas')->first();
         $toEmail = $toRow['valor'] ?? '';
-        if (!is_string($toEmail) || trim($toEmail) === '') {
-            log_message('warning', 'No se envia email de reserva: no hay destinatarios configurados en email_reservas.');
-            return;
-        }
-
-        $toEmails = $this->parseEmailRecipients($toEmail);
-        if ($toEmails === []) {
-            log_message('warning', 'No se envia email de reserva: email_reservas no contiene destinatarios validos.');
-            return;
-        }
+        $toEmails = is_string($toEmail) ? $this->parseEmailRecipients($toEmail) : [];
+        if ($toEmails === []) log_message('warning', 'No hay destinatarios internos válidos para la reserva.');
 
         $bookingsModel = new BookingsModel();
         $fieldsModel = new FieldsModel();
@@ -666,6 +704,20 @@ class Bookings extends BaseController
         $booking = $bookingsModel->getBooking($bookingId);
         if (!$booking) {
             return;
+        }
+
+        // Los emails deben mostrar el nombre completo del cliente. Algunas
+        // reservas históricas conservan solo el nombre en bookings, pero la
+        // ficha de customers tiene también el apellido.
+        $customer = !empty($booking['id_customer'])
+            ? (new CustomersModel())->find((int) $booking['id_customer'])
+            : null;
+        if (!$customer && !empty($booking['phone'])) {
+            $customer = (new CustomersModel())->where('phone', $booking['phone'])->first();
+        }
+        $fullCustomerName = trim((string) ($customer['name'] ?? '') . ' ' . (string) ($customer['last_name'] ?? ''));
+        if ($fullCustomerName !== '') {
+            $booking['name'] = $fullCustomerName;
         }
 
         $field = $fieldsModel->getField($booking['id_field']);
@@ -684,6 +736,9 @@ class Bookings extends BaseController
         $duracion = minutesToHuman($untilMinutes - $fromMinutes);
         $localidad = $booking['locality'] ?? '';
         $message = $this->bookingEmailHtml($booking, $fieldName, $serviceColor, $fecha, $horario, $duracion, $localidad);
+        $customerTitle = $subjectSuffix !== '' ? 'Tu reserva fue anulada' : 'Tu reserva fue registrada';
+        $customerSubtitle = $subjectSuffix !== '' ? 'La reserva fue anulada y el horario quedó liberado.' : 'Este es el detalle de tu reserva.';
+        $customerMessage = $this->bookingEmailHtml($booking, $fieldName, $serviceColor, $fecha, $horario, $duracion, $localidad, $customerTitle, $customerSubtitle);
 
         $caPath = ROOTPATH . 'cacert.pem';
         if (is_file($caPath)) {
@@ -699,8 +754,21 @@ class Bookings extends BaseController
         ]);
         $subjectName = trim((string)($booking['name'] ?? 'Cliente'));
         $subjectDate = $booking['date'] ? date('d/m/Y', strtotime($booking['date'])) : 'Sin fecha';
-        if (!$this->sendEmailWithFallback($toEmails, "Reserva: {$subjectName} - {$subjectDate}", $message)) {
+        $subjectRow = $configModel->where('clave', 'email_reservas_asunto')->first();
+        $subjectTemplate = trim((string) ($subjectRow['valor'] ?? '')) ?: 'Reserva: {cliente}';
+        $subject = strtr($subjectTemplate, [
+            '{cliente}' => $subjectName,
+            '{empresa}' => 'La Barca',
+            '{fecha}' => $subjectDate,
+        ]);
+        $subject .= $subjectSuffix;
+        if ($toEmails !== [] && !$this->sendEmailWithFallback($toEmails, $subject, $message)) {
             log_message('error', 'No se pudo enviar email de reserva #' . $bookingId . ' con ninguna cuenta SMTP configurada.');
+        }
+        $customerEmail = filter_var(trim((string) ($booking['email'] ?? '')), FILTER_VALIDATE_EMAIL);
+        $customerSubject = $subjectSuffix !== '' ? 'Tu reserva fue anulada - La Barca' : 'Tu reserva fue registrada - La Barca';
+        if ($customerEmail && !in_array($customerEmail, $toEmails, true) && !$this->sendEmailWithFallback([$customerEmail], $customerSubject, $customerMessage)) {
+            log_message('error', 'No se pudo enviar la confirmación al cliente de la reserva #' . $bookingId . '.');
         }
     }
 
@@ -712,6 +780,8 @@ class Bookings extends BaseController
 
         $data = $this->request->getJSON();
         $db = \Config\Database::connect();
+        $bookingsHasEmail = $db->fieldExists('email', 'bookings');
+        $customersHasEmail = $db->fieldExists('email', 'customers');
         $this->ensureLocalityExists($data->localidad ?? null);
         $items = $this->extractBookingItems($data);
         $availabilityError = $this->validateItemsAvailability($items, $bookingsModel, $bookingSlotsModel, null, true);
@@ -733,6 +803,7 @@ class Bookings extends BaseController
         $finalTotal = (float) ($bookingQuote['final_total'] ?? 0);
         $originalTotal = (float) ($bookingQuote['original_total'] ?? $finalTotal);
         $discountTotal = (float) ($bookingQuote['discount_total'] ?? 0);
+        $freeBooking = $finalTotal <= 0;
         $discountPercentage = $originalTotal > 0 ? round(($discountTotal * 100) / $originalTotal, 2) : 0;
         $paymentAmount = round((float) ($data->monto ?? 0), 2);
         $reservationRate = $this->getCurrentReservationRate();
@@ -742,7 +813,9 @@ class Bookings extends BaseController
         $reservationAmount = round((float) ($data->reservacion ?? 0), 2);
         $customerId = !empty($bookingQuote['customer']['id']) ? (int) $bookingQuote['customer']['id'] : null;
         $customerOfferId = !empty($bookingQuote['customer_offer_id']) ? (int) $bookingQuote['customer_offer_id'] : null;
-
+        $bookingEmail = filter_var(trim((string) ($data->email ?? '')), FILTER_VALIDATE_EMAIL) ?: null;
+        $bookingName = trim((string) ($data->nombre ?? ''));
+        if ($bookingName === '' && ! empty($data->buscarJugadores)) $bookingName = 'La Barca - Partido abierto';
         $queryBooking = [
             'date'                  => $data->fecha,
             'id_field'              => $data->cancha,
@@ -750,6 +823,7 @@ class Bookings extends BaseController
             'time_until'            => $this->normalizeTime($data->horarioHasta),
             'name'                  => $data->nombre,
             'phone'                 => $data->telefono,
+            'email'                 => $bookingEmail,
             'locality'              => $data->localidad ?? null,
             'id_customer'           => $customerId,
             'customer_offer_id'     => $customerOfferId,
@@ -757,19 +831,19 @@ class Bookings extends BaseController
             'discount_percentage'   => $discountPercentage,
             'discount_amount'       => $discountTotal,
             'payment'               => $paymentAmount,
-            'approved'              => 0,
+            'approved'              => $freeBooking ? 1 : 0,
             'total'                 => $finalTotal,
             'parcial'               => $partialAmount,
             'reservation_rate'      => $reservationRate,
             'diference'             => max(0, $finalTotal - $paymentAmount),
             'reservation'           => $reservationAmount,
-            'total_payment'         => $data->pagoTotal,
-            'payment_method'        => $data->metodoDePago,
-            'id_preference_parcial' => $data->preferenceIdParcial,
-            'id_preference_total'   => $data->preferenceIdTotal,
+            'total_payment'         => $freeBooking ? 1 : ($data->pagoTotal ?? 0),
+            'payment_method'        => $freeBooking ? 'Sin cargo' : ($data->metodoDePago ?? 'Mercado Pago'),
+            'id_preference_parcial' => $data->preferenceIdParcial ?? '',
+            'id_preference_total'   => $data->preferenceIdTotal ?? '',
             'use_offer'             => $customerOfferId ? 1 : 0,
             'booking_time'          => date("Y-m-d H:i:s"),
-            'mp'                    => 0,
+            'mp'                    => $freeBooking ? 1 : 0,
             'annulled'              => 0, // Aseguramos que este nuevo registro no esté anulado
             'created_by_type'       => 'CLIENTE',
             'created_by_name'       => 'CLIENTE',
@@ -779,9 +853,12 @@ class Bookings extends BaseController
         $queryCustomer = [
             'name'  => $data->nombre,
             'phone' => $data->telefono,
+            'email' => $bookingEmail,
             'offer' => 0,
             'city'  => $data->localidad ?? null,
         ];
+        if (! $bookingsHasEmail) unset($queryBooking['email']);
+        if (! $customersHasEmail) unset($queryCustomer['email']);
 
         $existingCustomer = $customersModel->findAll();
         $exist = true;
@@ -795,6 +872,9 @@ class Bookings extends BaseController
                         'name' => $data->nombre,
                         'city' => $data->localidad ?? null,
                     ];
+                    if ($bookingEmail) {
+                        if ($customersHasEmail) $updateCustomer['email'] = $bookingEmail;
+                    }
 
                     if ($data->oferta == 1) {
                         $updateCustomer['offer'] = 0;
@@ -814,7 +894,7 @@ class Bookings extends BaseController
             if (count($queryBooking) != 0) {
                 $db->transBegin();
 
-                $slotId = $bookingSlotsModel->createSlot($this->buildSlotData($items[0], 'pending'));
+                $slotId = $bookingSlotsModel->createSlot($this->buildSlotData($items[0], $freeBooking ? 'confirmed' : 'pending'));
                 if (!$slotId) {
                     $db->transRollback();
                     return $this->response->setJSON($this->setResponse(409, true, null, 'El horario ya está en proceso de reserva.'));
@@ -849,7 +929,7 @@ class Bookings extends BaseController
                     $additionalQuery['use_offer'] = !empty($additionalOffer['applicable']) ? 1 : 0;
                     $additionalQuery['description'] = trim(($additionalQuery['description'] ?? '') . ' Quincho adicional de la reserva #' . $bookingId);
 
-                    $additionalSlotId = $bookingSlotsModel->createSlot($this->buildSlotData($additional, 'pending'));
+                    $additionalSlotId = $bookingSlotsModel->createSlot($this->buildSlotData($additional, $freeBooking ? 'confirmed' : 'pending'));
                     if (!$additionalSlotId) {
                         $db->transRollback();
                         return $this->response->setJSON($this->setResponse(409, true, null, 'El quincho no está disponible en el horario seleccionado.'));
@@ -1208,8 +1288,11 @@ class Bookings extends BaseController
                 ->set(['active' => 0, 'status' => 'cancelled'])
                 ->update();
             $this->logAdminAction('cancel_booking', 'booking', $idBooking, $oldBooking, ['annulled' => 1]);
+            if ($oldBooking) {
+                $this->sendBookingEmail($idBooking, ' - ANULADA');
+            }
 
-            return  $this->response->setJSON($this->setResponse(null, null, null, 'Respuesta exitosa'));
+            return $this->response->setJSON($this->setResponse(null, null, null, 'Respuesta exitosa'));
         } catch (\Exception $e) {
             return  $this->response->setJSON($this->setResponse(404, true, null, $e->getMessage()));
         }
@@ -1365,7 +1448,17 @@ class Bookings extends BaseController
         $bookingSlotsModel = new BookingSlotsModel();
         $customersModel = new CustomersModel();
         $data = $this->request->getJSON();
+        if ($data && ! empty($data->admin_mode) && isset($data->booking) && is_object($data->booking)) {
+            $bookingData = (array) $data->booking;
+            $bookingData['buscarJugadores'] = ! empty($data->buscarJugadores);
+            $data = (object) $bookingData;
+        }
+        if ($data && empty($data->buscarJugadores) && ! filter_var(trim((string) ($data->email ?? '')), FILTER_VALIDATE_EMAIL)) {
+            return $this->response->setJSON($this->setResponse(422, true, null, 'Para una reserva común tenés que informar un email de cliente.'));
+        }
         $db = \Config\Database::connect();
+        $bookingsHasEmail = $db->fieldExists('email', 'bookings');
+        $customersHasEmail = $db->fieldExists('email', 'customers');
         $this->ensureLocalityExists($data->localidad ?? null);
         $items = $this->extractBookingItems($data);
         $availabilityError = $this->validateItemsAvailability($items, $bookingsModel, $bookingSlotsModel, null, false);
@@ -1396,14 +1489,18 @@ class Bookings extends BaseController
             : null;
         $customerId = !empty($bookingQuote['customer']['id']) ? (int) $bookingQuote['customer']['id'] : null;
         $customerOfferId = !empty($bookingQuote['customer_offer_id']) ? (int) $bookingQuote['customer_offer_id'] : null;
+        $bookingEmail = filter_var(trim((string) ($data->email ?? '')), FILTER_VALIDATE_EMAIL) ?: null;
+        $bookingName = trim((string) ($data->nombre ?? ''));
+        if ($bookingName === '' && ! empty($data->buscarJugadores)) $bookingName = 'La Barca - Partido abierto';
 
         $queryBooking = [
             'date'            => $data->fecha,
             'id_field'        => $data->cancha,
             'time_from'       => $this->normalizeTime($data->horarioDesde),
             'time_until'      => $this->normalizeTime($data->horarioHasta),
-            'name'            => $data->nombre,
+            'name'            => $bookingName,
             'phone'           => $data->telefono,
+            'email'           => $bookingEmail,
             'locality'        => $data->localidad ?? null,
             'id_customer'     => $customerId,
             'customer_offer_id' => $customerOfferId,
@@ -1425,6 +1522,7 @@ class Bookings extends BaseController
             'created_by_name' => session()->get('name') ?? session()->get('user'),
             'created_by_user_id' => session()->get('id_user'),
         ];
+        if (! $bookingsHasEmail) unset($queryBooking['email']);
 
         try {
             $db->transBegin();
@@ -1482,15 +1580,19 @@ class Bookings extends BaseController
                 $customerPayload = [
                     'name' => $data->nombre,
                     'phone' => $data->telefono,
+                    'email' => $bookingEmail,
                     'offer' => 0,
                     'city' => $data->localidad ?? null,
                 ];
+                if (! $customersHasEmail) unset($customerPayload['email']);
 
                 if ($existingCustomer) {
-                    $customersModel->update($existingCustomer['id'], [
+                    $customerUpdate = [
                         'name' => $data->nombre,
                         'city' => $data->localidad ?? null,
-                    ]);
+                    ];
+                    if ($customersHasEmail) $customerUpdate['email'] = $bookingEmail ?: ($existingCustomer['email'] ?? null);
+                    $customersModel->update($existingCustomer['id'], $customerUpdate);
                 } else {
                     $customersModel->insert($customerPayload);
                 }
@@ -1498,7 +1600,28 @@ class Bookings extends BaseController
 
             $db->transCommit();
             $this->sendBookingEmail($bookingId);
-            return  $this->response->setJSON($this->setResponse(null, null, null, 'Respuesta exitosa'));
+            $matchOptions = is_array($data->matchOptions ?? null)
+                ? $data->matchOptions
+                : (is_object($data->matchOptions ?? null) ? json_decode(json_encode($data->matchOptions), true) : null);
+            if (! empty($data->buscarJugadores) && is_array($matchOptions) && ! empty($matchOptions['enabled'])) {
+                $organizerId = 0;
+                if ($db->tableExists('player_accounts')) {
+                    $organizer = $db->table('player_accounts')->groupStart()
+                        ->where('email', strtolower((string) ($bookingEmail ?? '')))
+                        ->orWhere('phone', $bookingPhone)
+                        ->groupEnd()->get()->getRowArray();
+                    $organizerId = (int) ($organizer['id'] ?? 0);
+                }
+                try {
+                    $publication = new \App\Libraries\PlayerMatchPublicationService();
+                    if ($publication->queue((int) $bookingId, $organizerId, $matchOptions)) {
+                        $publication->publishIfEligible((int) $bookingId);
+                    }
+                } catch (\Throwable $exception) {
+                    log_message('error', 'No se pudo publicar automáticamente el partido de la reserva #' . (int) $bookingId . ': ' . $exception->getMessage());
+                }
+            }
+            return $this->response->setJSON($this->setResponse(null, null, ['bookingId' => (int) $bookingId], 'Respuesta exitosa'));
         } catch (\Exception $e) {
             if ($db->transStatus() === false) {
                 $db->transRollback();

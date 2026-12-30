@@ -6,6 +6,8 @@ use App\Controllers\BaseController;
 use App\Libraries\AvailabilityService;
 use App\Libraries\CustomerOfferService;
 use App\Libraries\MercadoPagoLibrary;
+use App\Libraries\PlayerPortalSettings;
+use App\Libraries\PlayerDiscountService;
 use App\Models\BookingSlotsModel;
 use App\Models\BookingsModel;
 use App\Models\CancelReservationsModel;
@@ -15,6 +17,8 @@ use App\Models\FieldsModel;
 use App\Models\MercadoPagoModel;
 use App\Models\MercadoPagoKeysModel;
 use App\Models\PaymentsModel;
+use App\Models\PlayerBookingLinksModel;
+use App\Models\PlayerAccountsModel;
 use App\Models\RateModel;
 use App\Models\ServicesModel;
 use App\Models\TimeModel;
@@ -29,7 +33,53 @@ class MercadoPago extends BaseController
         return preg_match('/^#[0-9A-F]{6}$/', $value) ? $value : '#F39323';
     }
 
-    private function bookingEmailHtml(array $booking, string $fieldName, string $serviceColor, string $fecha, string $horario, string $duracion, string $localidad): string
+    private function linkPlayerBooking(int $bookingId): void
+    {
+        $playerId = (int) session()->get('player_id');
+        if (! session()->get('player_logged_in') || $playerId <= 0 || $bookingId <= 0) {
+            return;
+        }
+
+        $db = \Config\Database::connect();
+        if (! $db->tableExists('player_booking_links') || ! (new PlayerAccountsModel())->find($playerId)) {
+            return;
+        }
+
+        $links = new PlayerBookingLinksModel();
+        if (! $links->where('player_id', $playerId)->where('booking_id', $bookingId)->first()) {
+            $links->insert(['player_id' => $playerId, 'booking_id' => $bookingId, 'created_at' => date('Y-m-d H:i:s')]);
+        }
+    }
+
+    private function updatePlayerProfileFromBooking(array $booking): void
+    {
+        $playerId = (int) session()->get('player_id');
+        if (! session()->get('player_logged_in') || $playerId <= 0) {
+            return;
+        }
+
+        $changes = [];
+        foreach (['first_name', 'last_name', 'phone', 'locality'] as $field) {
+            if (array_key_exists($field, $booking)) {
+                $value = trim((string) $booking[$field]);
+                if ($value !== '') {
+                    $changes[$field] = mb_substr($value, 0, $field === 'phone' ? 40 : ($field === 'locality' ? 120 : 80));
+                }
+            }
+        }
+
+        if ($changes === []) {
+            return;
+        }
+
+        $changes['updated_at'] = date('Y-m-d H:i:s');
+        $model = new PlayerAccountsModel();
+        if (! $model->find($playerId) || ! $model->update($playerId, $changes)) {
+            throw new \RuntimeException('No se pudo actualizar el perfil del jugador.');
+        }
+    }
+
+    private function bookingEmailHtml(array $booking, string $fieldName, string $serviceColor, string $fecha, string $horario, string $duracion, string $localidad, string $title = 'Nueva reserva recibida', string $subtitle = 'Detalle completo de la operación'): string
     {
         $cliente = htmlspecialchars((string)($booking['name'] ?? 'N/D'), ENT_QUOTES, 'UTF-8');
         $telefono = htmlspecialchars((string)($booking['phone'] ?? 'N/D'), ENT_QUOTES, 'UTF-8');
@@ -44,21 +94,39 @@ class MercadoPago extends BaseController
         $detalle = htmlspecialchars((string)($booking['description'] ?? 'Reserva'), ENT_QUOTES, 'UTF-8');
 
         return "
-        <div style=\"margin:0;padding:24px;background:#f3f6fb;font-family:Segoe UI,Arial,sans-serif;color:#1f2937;\">
+        <!doctype html>
+        <html lang=\"es\">
+        <head>
+            <meta charset=\"UTF-8\">
+            <meta name=\"color-scheme\" content=\"light\">
+            <meta name=\"supported-color-schemes\" content=\"light\">
+            <style>
+                :root { color-scheme: light only; }
+                html, body { background-color: #f3f6fb !important; color: #1f2937 !important; -webkit-text-size-adjust: 100%; }
+                @media (prefers-color-scheme: dark) {
+                    html, body { background-color: #f3f6fb !important; color: #1f2937 !important; }
+                    .booking-email-card { background-color: #ffffff !important; color: #1f2937 !important; }
+                    .booking-email-muted { color: #6b7280 !important; }
+                    .booking-email-content, .booking-email-details, .booking-email-details td { background-color: #ffffff !important; color: #1f2937 !important; }
+                }
+            </style>
+        </head>
+        <body style=\"margin:0;padding:0;background-color:#f3f6fb;color:#1f2937;\">
+        <div style=\"margin:0;padding:24px;background-color:#f3f6fb;font-family:Segoe UI,Arial,sans-serif;color:#1f2937;\">
             <table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"max-width:680px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e5e7eb;\">
                 <tr>
-                    <td style=\"padding:22px 24px;background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#ffffff;\">
-                        <div style=\"font-size:22px;font-weight:700;\">Nueva reserva recibida</div>
-                        <div style=\"font-size:13px;opacity:.9;margin-top:4px;\">Detalle completo de la operación</div>
+                    <td bgcolor=\"#f09424\" style=\"padding:22px 24px;background:#f09424 !important;color:#111827 !important;\">
+                        <div style=\"font-size:22px;font-weight:700;color:#111827 !important;\">{$title}</div>
+                        <div style=\"font-size:13px;margin-top:4px;color:#111827 !important;\">{$subtitle}</div>
                     </td>
                 </tr>
                 <tr>
-                    <td style=\"padding:20px 24px;\">
+                    <td class=\"booking-email-content\" style=\"padding:20px 24px;background-color:#ffffff;color:#1f2937;\">
                         <div style=\"margin-bottom:14px;\">
                             <span style=\"display:inline-block;background:{$serviceColor};color:#fff;padding:8px 12px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.3px;\">{$tipoReserva}</span>
                         </div>
-                        <table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"font-size:14px;border-collapse:collapse;\">
-                            <tr><td style=\"padding:8px 0;color:#6b7280;\">Cliente</td><td style=\"padding:8px 0;font-weight:600;\">{$cliente}</td></tr>
+                        <table class=\"booking-email-details\" role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"font-size:14px;border-collapse:collapse;background-color:#ffffff;color:#1f2937;\">
+                            <tr><td class=\"booking-email-muted\" style=\"padding:8px 0;color:#6b7280;\">Cliente</td><td style=\"padding:8px 0;font-weight:600;color:#1f2937;\">{$cliente}</td></tr>
                             <tr><td style=\"padding:8px 0;color:#6b7280;\">Teléfono</td><td style=\"padding:8px 0;font-weight:600;\">{$telefono}</td></tr>
                             <tr><td style=\"padding:8px 0;color:#6b7280;\">Localidad</td><td style=\"padding:8px 0;font-weight:600;\">{$localidadLabel}</td></tr>
                             <tr><td style=\"padding:8px 0;color:#6b7280;\">Fecha</td><td style=\"padding:8px 0;font-weight:600;\">{$fechaLabel}</td></tr>
@@ -72,7 +140,9 @@ class MercadoPago extends BaseController
                     </td>
                 </tr>
             </table>
-        </div>";
+        </div>
+        </body>
+        </html>";
     }
     private function normalizeTime($time): string
     {
@@ -240,7 +310,18 @@ class MercadoPago extends BaseController
             return;
         }
 
-        $bookingSlotsModel->update($slotId, ['active' => 0, 'status' => 'cancelled']);
+        try {
+            $bookingSlotsModel->update($slotId, ['active' => 0, 'status' => 'cancelled']);
+        } catch (\Throwable $e) {
+            // Una limpieza fallida no debe conservar el bloqueo temporal.
+            // Si la estructura tiene un índice histórico particular, retirar
+            // directamente el slot permite que el intento pueda reintentarse.
+            try {
+                $bookingSlotsModel->delete($slotId);
+            } catch (\Throwable $deleteError) {
+                log_message('error', 'No se pudo liberar el slot fallido: ' . $deleteError->getMessage());
+            }
+        }
     }
 
     private function releaseActiveSlots(BookingSlotsModel $bookingSlotsModel, array $conditions): void
@@ -817,11 +898,16 @@ class MercadoPago extends BaseController
                         'name' => $primaryBooking['name'] ?? null,
                         'city' => $primaryBooking['locality'] ?? null,
                     ];
+                    $bookingEmail = filter_var(trim((string) ($primaryBooking['email'] ?? '')), FILTER_VALIDATE_EMAIL);
+                    if ($bookingEmail) {
+                        $customerPayload['email'] = $bookingEmail;
+                    }
 
                     if (!$customer) {
                         $customersModel->insert([
                             'name' => $primaryBooking['name'] ?? null,
                             'phone' => $phone,
+                            'email' => $bookingEmail ?: null,
                             'offer' => 0,
                             'quantity' => 1,
                             'city' => $primaryBooking['locality'] ?? null,
@@ -905,7 +991,7 @@ class MercadoPago extends BaseController
                 'payment_id' => $paymentId,
                 'status' => (string) ($paymentData['status'] ?? 'approved'),
                 'external_reference' => $externalReference !== '' ? $externalReference : null,
-                'payment_type' => $paymentData['payment_type'] ?? null,
+                'payment_type' => (string) ($paymentData['payment_type'] ?? $paymentData['payment_type_id'] ?? 'unknown'),
                 'merchant_order_id' => isset($paymentData['merchant_order_id']) ? (string) $paymentData['merchant_order_id'] : null,
                 'preference_id' => $preferenceId !== '' ? $preferenceId : null,
                 'site_id' => isset($paymentData['site_id']) ? (string) $paymentData['site_id'] : null,
@@ -972,10 +1058,9 @@ class MercadoPago extends BaseController
             $result['mercado_pago'] = $mercadoPago;
             $result['confirmed'] = true;
             $result['email_sent'] = $isFirstConfirmation;
+            (new \App\Libraries\PlayerMatchPublicationService())->publishIfEligible($primaryBookingId);
 
-            if ($isFirstConfirmation) {
-                $this->sendBookingEmail($primaryBookingId);
-            } else {
+            if (!$isFirstConfirmation) {
                 $this->logMercadoPagoEvent('info', 'MP PAYMENT APPROVED duplicado ignorado', [
                     'payment_id' => $paymentId,
                     'booking_id' => $primaryBookingId,
@@ -1080,21 +1165,13 @@ class MercadoPago extends BaseController
         return round($total, 2);
     }
 
-    private function sendBookingEmail($bookingId)
+    private function sendBookingEmail($bookingId, string $subjectSuffix = '')
     {
         $configModel = new ConfigModel();
         $toRow = $configModel->where('clave', 'email_reservas')->first();
         $toEmail = $toRow['valor'] ?? '';
-        if (!is_string($toEmail) || trim($toEmail) === '') {
-            log_message('warning', 'No se envia email de reserva: no hay destinatarios configurados en email_reservas.');
-            return;
-        }
-
-        $toEmails = $this->parseEmailRecipients($toEmail);
-        if ($toEmails === []) {
-            log_message('warning', 'No se envia email de reserva: email_reservas no contiene destinatarios validos.');
-            return;
-        }
+        $toEmails = is_string($toEmail) ? $this->parseEmailRecipients($toEmail) : [];
+        if ($toEmails === []) log_message('warning', 'No hay destinatarios internos válidos para la reserva.');
 
         $bookingsModel = new BookingsModel();
         $fieldsModel = new FieldsModel();
@@ -1102,6 +1179,20 @@ class MercadoPago extends BaseController
         $booking = $bookingsModel->getBooking($bookingId);
         if (!$booking) {
             return;
+        }
+
+        // Los emails deben mostrar el nombre completo del cliente. Algunas
+        // reservas históricas conservan solo el nombre en bookings, pero la
+        // ficha de customers tiene también el apellido.
+        $customer = !empty($booking['id_customer'])
+            ? (new CustomersModel())->find((int) $booking['id_customer'])
+            : null;
+        if (!$customer && !empty($booking['phone'])) {
+            $customer = (new CustomersModel())->where('phone', $booking['phone'])->first();
+        }
+        $fullCustomerName = trim((string) ($customer['name'] ?? '') . ' ' . (string) ($customer['last_name'] ?? ''));
+        if ($fullCustomerName !== '') {
+            $booking['name'] = $fullCustomerName;
         }
 
         $field = $fieldsModel->getField($booking['id_field']);
@@ -1120,6 +1211,9 @@ class MercadoPago extends BaseController
         $duracion = minutesToHuman($untilMinutes - $fromMinutes);
         $localidad = $booking['locality'] ?? '';
         $message = $this->bookingEmailHtml($booking, $fieldName, $serviceColor, $fecha, $horario, $duracion, $localidad);
+        $customerTitle = $subjectSuffix !== '' ? 'Tu reserva fue anulada' : 'Tu reserva fue registrada';
+        $customerSubtitle = $subjectSuffix !== '' ? 'La reserva fue anulada y el horario quedó liberado.' : 'Este es el detalle de tu reserva.';
+        $customerMessage = $this->bookingEmailHtml($booking, $fieldName, $serviceColor, $fecha, $horario, $duracion, $localidad, $customerTitle, $customerSubtitle);
 
         $caPath = ROOTPATH . 'cacert.pem';
         if (is_file($caPath)) {
@@ -1135,8 +1229,21 @@ class MercadoPago extends BaseController
         ]);
         $subjectName = trim((string)($booking['name'] ?? 'Cliente'));
         $subjectDate = $booking['date'] ? date('d/m/Y', strtotime($booking['date'])) : 'Sin fecha';
-        if (!$this->sendEmailWithFallback($toEmails, "Reserva: {$subjectName} - {$subjectDate}", $message)) {
+        $subjectRow = $configModel->where('clave', 'email_reservas_asunto')->first();
+        $subjectTemplate = trim((string) ($subjectRow['valor'] ?? '')) ?: 'Reserva: {cliente}';
+        $subject = strtr($subjectTemplate, [
+            '{cliente}' => $subjectName,
+            '{empresa}' => 'La Barca',
+            '{fecha}' => $subjectDate,
+        ]);
+        $subject .= $subjectSuffix;
+        if ($toEmails !== [] && !$this->sendEmailWithFallback($toEmails, $subject, $message)) {
             log_message('error', 'No se pudo enviar email de reserva #' . $bookingId . ' con ninguna cuenta SMTP configurada.');
+        }
+        $customerEmail = filter_var(trim((string) ($booking['email'] ?? '')), FILTER_VALIDATE_EMAIL);
+        $customerSubject = $subjectSuffix !== '' ? 'Tu reserva fue anulada - La Barca' : 'Tu reserva fue registrada - La Barca';
+        if ($customerEmail && !in_array($customerEmail, $toEmails, true) && !$this->sendEmailWithFallback([$customerEmail], $customerSubject, $customerMessage)) {
+            log_message('error', 'No se pudo enviar la confirmación al cliente de la reserva #' . $bookingId . '.');
         }
     }
 
@@ -1147,10 +1254,17 @@ class MercadoPago extends BaseController
         $additionalBookingId = null;
         $bookingId = null;
         $createdBookingInThisAttempt = false;
+        $createdCustomerId = null;
         try {
+            $testMode = (new PlayerPortalSettings())->isTestMode()
+                && session()->get('player_logged_in')
+                && (int) session()->get('player_id') > 0;
             $rateModel = new RateModel();
             $rateRow = $rateModel->first();
             $bookingsModel = new BookingsModel();
+            $db = \Config\Database::connect();
+            $bookingsHasEmail = $db->fieldExists('email', 'bookings');
+            $customersHasEmail = $db->fieldExists('email', 'customers');
             $data = $this->request->getJSON();
             $booking = $data->booking ?? null;
             $montoTotal = 0;
@@ -1163,7 +1277,10 @@ class MercadoPago extends BaseController
             }
             $this->ensureLocalityExists($localidad);
 
-            if (!$rateRow || !isset($rateRow['value'])) {
+            // En modo prueba no se inicia un pago y, por lo tanto, no hace
+            // falta tener configurado el porcentaje de seña. El flujo real
+            // mantiene la validación existente antes de usar Mercado Pago.
+            if (!$testMode && (!$rateRow || !isset($rateRow['value']))) {
                 return $this->response->setJSON($this->setResponse(400, true, null, 'No existe tasa de reserva configurada.'));
             }
             if (!$booking) {
@@ -1186,6 +1303,12 @@ class MercadoPago extends BaseController
                 if ((int)($field['online_available'] ?? 1) !== 1) {
                     return $this->response->setJSON($this->setResponse(409, true, null, 'El servicio seleccionado no esta disponible para reservar online.'));
                 }
+                if (session()->get('player_logged_in') && \Config\Database::connect()->tableExists('player_service_match_settings')) {
+                    $portalService = \Config\Database::connect()->table('player_service_match_settings')->where('service_id', (int) ($field['service_id'] ?? 0))->get()->getRowArray();
+                    if ($portalService && (int) ($portalService['portal_enabled'] ?? 1) !== 1) {
+                        return $this->response->setJSON($this->setResponse(409, true, null, 'Este servicio no está disponible para reservas desde el Portal de Jugadores.'));
+                    }
+                }
                 if ($index === 0) {
                     $primaryField = $field;
                 } elseif (($field['service_type'] ?? '') !== 'quincho' || (int)($primaryField['allows_quincho_addon'] ?? 0) !== 1) {
@@ -1197,12 +1320,33 @@ class MercadoPago extends BaseController
                     $until += 24 * 60;
                 }
                 $duration = $until - $from;
-                $blockMinutes = (int)($field['duration_minutes'] ?? $field['block_minutes'] ?? $field['slot_interval_minutes'] ?? $field['booking_interval_minutes'] ?? 60);
+                $activeWindow = null;
+                $fieldAvailabilityWindows = !empty($field['variable_duration_by_schedule']) ? ($field['availability_windows'] ?? []) : [];
+                foreach ($fieldAvailabilityWindows as $window) {
+                    $windowFrom = $bookingSlotsModel->timeToMinutes($window['start_time'] ?? '00:00');
+                    $windowUntil = $bookingSlotsModel->timeToMinutes($window['end_time'] ?? '00:00');
+                    if ($from >= $windowFrom && $from < $windowUntil) {
+                        $activeWindow = $window;
+                        break;
+                    }
+                }
+                $blockMinutes = (int)($activeWindow['duration_minutes'] ?? $field['duration_minutes'] ?? $field['block_minutes'] ?? $field['slot_interval_minutes'] ?? $field['booking_interval_minutes'] ?? 60);
                 if ($duration <= 0 || $duration !== max(1, $blockMinutes)) {
                     return $this->response->setJSON($this->setResponse(409, true, null, 'La duración seleccionada no es válida para el servicio.'));
                 }
                 if (AvailabilityService::isReservationInPast($item['fecha'], $item['horarioDesde'])) {
                     return $this->response->setJSON($this->setResponse(409, true, null, 'No se puede reservar en una fecha u horario ya pasados.'));
+                }
+                $availabilityError = (new AvailabilityService())->availabilityError(
+                    (int) $item['cancha'],
+                    $item['fecha'],
+                    $item['horarioDesde'],
+                    $item['horarioHasta'],
+                    null,
+                    true
+                );
+                if ($availabilityError !== null && strpos($availabilityError, 'franja') !== false) {
+                    return $this->response->setJSON($this->setResponse(409, true, null, $availabilityError));
                 }
                 if ($this->isClosedForDateField($item['fecha'], $item['cancha'])) {
                     return $this->response->setJSON($this->setResponse(409, true, null, 'No se puede reservar: hay un cierre informado para esa fecha.'));
@@ -1214,6 +1358,25 @@ class MercadoPago extends BaseController
             }
 
             $bookingArr = json_decode(json_encode($booking), true);
+            // Las reservas normales no deben crear intenciones de partido. El
+            // navegador puede omitir matchOptions o enviarlo desactivado, por
+            // lo que solo se conserva cuando el checkbox fue confirmado.
+            $matchOptions = is_array($bookingArr['matchOptions'] ?? null)
+                && !empty($bookingArr['matchOptions']['enabled'])
+                ? $bookingArr['matchOptions']
+                : null;
+            $venueRequested = $matchOptions && ($matchOptions['payment_mode'] ?? '') === 'venue';
+            $venuePayment = false;
+            if ($venueRequested) {
+                $matchSettings = $db->tableExists('player_match_settings')
+                    ? ($db->table('player_match_settings')->where('id', 1)->get()->getRowArray() ?: [])
+                    : [];
+                $sportService = $db->table('services')->where('code', (string) ($primaryField['service_type'] ?? ''))->get()->getRowArray() ?: [];
+                if (empty($matchSettings['payment_mode_venue']) || (int) ($sportService['is_sport'] ?? 0) !== 1) {
+                    return $this->response->setJSON($this->setResponse(409, true, null, 'La modalidad de pago seleccionada no está disponible para este servicio.'));
+                }
+                $venuePayment = true;
+            }
             $bookingPhone = trim((string) ($bookingArr['telefono'] ?? $bookingArr['phone'] ?? ''));
             $customerOfferService = new CustomerOfferService();
             $bookingQuote = $customerOfferService->calculateBookingQuote(
@@ -1221,9 +1384,40 @@ class MercadoPago extends BaseController
                 $bookingPhone !== '' ? $bookingPhone : null,
                 is_string($bookingDate) ? $bookingDate : null
             );
+            if ($testMode || session()->get('player_logged_in')) {
+                $bookingQuote = (new PlayerDiscountService())->applyToQuote($bookingQuote, (int) session()->get('player_id'), is_string($bookingDate) ? $bookingDate : null);
+            }
 
             if (!empty($bookingQuote['error'])) {
                 return $this->response->setJSON($this->setResponse(409, true, null, $bookingQuote['message'] ?? 'No se pudo calcular el monto de la reserva.'));
+            }
+
+            // El portal público también debe conservar el cliente nuevo. El
+            // Portal de Jugadores administra su perfil por separado.
+            if (!session()->get('player_logged_in') && $bookingPhone !== '' && trim((string) ($bookingArr['nombre'] ?? '')) !== '') {
+                $existingCustomer = $customerOfferService->findCustomerByPhone($bookingPhone);
+                if (!$existingCustomer) {
+                    $customersModel = new CustomersModel();
+                    $customerPayload = [
+                        'name' => trim((string) $bookingArr['nombre']),
+                        'phone' => $bookingPhone,
+                        'email' => filter_var(trim((string) ($bookingArr['email'] ?? '')), FILTER_VALIDATE_EMAIL) ?: null,
+                        'offer' => 0,
+                        'city' => trim((string) ($bookingArr['localidad'] ?? '')),
+                    ];
+                    if (! $customersHasEmail) unset($customerPayload['email']);
+                    $inserted = $customersModel->insert($customerPayload);
+                    if (!$inserted) {
+                        return $this->response->setJSON($this->setResponse(500, true, null, 'No se pudo guardar los datos del cliente.'));
+                    }
+                    $createdCustomerId = (int) $customersModel->getInsertID();
+                    $bookingQuote['customer'] = ['id' => $createdCustomerId];
+                } else {
+                    $email = filter_var(trim((string) ($bookingArr['email'] ?? '')), FILTER_VALIDATE_EMAIL);
+                    if ($email && (int) ($existingCustomer['id'] ?? 0) > 0) {
+                        if ($customersHasEmail) (new CustomersModel())->update((int) $existingCustomer['id'], ['email' => $email]);
+                    }
+                }
             }
 
             $montoTotal = (float) ($bookingQuote['final_total'] ?? 0);
@@ -1231,7 +1425,7 @@ class MercadoPago extends BaseController
                 return $this->response->setJSON($this->setResponse(409, true, null, 'No se pudo calcular el monto de la reserva.'));
             }
 
-            $rate = (float) $rateRow['value'];
+            $rate = (float) ($rateRow['value'] ?? 0);
             $montoParcial = (float) (($montoTotal * $rate) / 100);
             $bookingArr['total'] = $montoTotal;
             $bookingArr['parcial'] = $montoParcial;
@@ -1247,18 +1441,19 @@ class MercadoPago extends BaseController
             $bookingArr['use_offer'] = $bookingArr['customer_offer_id'] ? 1 : 0;
 
             // Crear la reserva provisional antes de generar las preferencias MP.
-            $slotId = $bookingSlotsModel->createSlot($this->buildSlotData($items[0], 'pending'));
+            $slotId = $bookingSlotsModel->createSlot($this->buildSlotData($items[0], $venuePayment ? 'confirmed' : 'pending'));
             if (!$slotId) {
                 return $this->response->setJSON($this->setResponse(409, true, null, 'El horario ya fue tomado por otra reserva. Actualiza e intenta nuevamente.'));
             }
 
-            $bookingsModel->insert([
+            $primaryBookingPayload = [
                 'date' => $bookingArr['fecha'] ?? null,
                 'id_field' => $bookingArr['cancha'] ?? null,
                 'time_from' => $bookingArr['horarioDesde'] ?? null,
                 'time_until' => $bookingArr['horarioHasta'] ?? null,
                 'name' => $bookingArr['nombre'] ?? null,
                 'phone' => $bookingArr['telefono'] ?? null,
+                'email' => filter_var(trim((string) ($bookingArr['email'] ?? '')), FILTER_VALIDATE_EMAIL) ?: null,
                 'locality' => $bookingArr['localidad'] ?? null,
                 'id_customer' => !empty($bookingQuote['customer']['id']) ? (int) $bookingQuote['customer']['id'] : null,
                 'customer_offer_id' => $bookingArr['customer_offer_id'],
@@ -1266,14 +1461,14 @@ class MercadoPago extends BaseController
                 'discount_percentage' => $bookingArr['discount_percentage'],
                 'discount_amount' => $bookingArr['discount_amount'],
                 'payment' => 0,
-                'approved' => 0,
+                'approved' => $venuePayment ? 1 : 0,
                 'total' => $bookingArr['total'] ?? 0,
                 'parcial' => $bookingArr['parcial'] ?? 0,
                 'reservation_rate' => $bookingArr['reservation_rate'] ?? null,
                 'diference' => $bookingArr['total'] ?? 0,
                 'reservation' => 0,
                 'total_payment' => 0,
-                'payment_method' => 'Mercado Pago',
+                'payment_method' => $venuePayment ? 'En cancha' : 'Mercado Pago',
                 'id_preference_parcial' => '',
                 'id_preference_total' => '',
                 'use_offer' => $bookingArr['use_offer'] ?? 0,
@@ -1283,7 +1478,9 @@ class MercadoPago extends BaseController
                 'created_by_type' => 'CLIENTE',
                 'created_by_name' => 'CLIENTE',
                 'created_by_user_id' => null,
-            ]);
+            ];
+            if (! $bookingsHasEmail) unset($primaryBookingPayload['email']);
+            $bookingsModel->insert($primaryBookingPayload);
 
             $bookingId = $bookingsModel->getInsertID();
             $createdBookingInThisAttempt = !empty($bookingId);
@@ -1299,7 +1496,7 @@ class MercadoPago extends BaseController
             if (count($items) > 1) {
                 $additional = $items[1];
                 $additionalQuote = $bookingQuote['items'][1] ?? null;
-                $additionalSlotId = $bookingSlotsModel->createSlot($this->buildSlotData($additional, 'pending'));
+                $additionalSlotId = $bookingSlotsModel->createSlot($this->buildSlotData($additional, $venuePayment ? 'confirmed' : 'pending'));
                 if (!$additionalSlotId) {
                     $this->releaseBookingSlot($bookingSlotsModel, (int) $slotId);
                     $bookingsModel->delete($bookingId);
@@ -1307,13 +1504,14 @@ class MercadoPago extends BaseController
                 }
 
                 $additionalOffer = $additionalQuote['offer'] ?? [];
-                $bookingsModel->insert([
+                $additionalBookingPayload = [
                     'date' => $additional['fecha'],
                     'id_field' => $additional['cancha'],
                     'time_from' => $this->normalizeTime($additional['horarioDesde']),
                     'time_until' => $this->normalizeTime($additional['horarioHasta']),
                     'name' => $bookingArr['nombre'] ?? null,
                     'phone' => $bookingArr['telefono'] ?? null,
+                    'email' => filter_var(trim((string) ($bookingArr['email'] ?? '')), FILTER_VALIDATE_EMAIL) ?: null,
                     'locality' => $bookingArr['localidad'] ?? null,
                     'id_customer' => !empty($bookingQuote['customer']['id']) ? (int) $bookingQuote['customer']['id'] : null,
                     'customer_offer_id' => !empty($additionalOffer['customer_offer_id']) ? (int) $additionalOffer['customer_offer_id'] : $bookingArr['customer_offer_id'],
@@ -1321,14 +1519,14 @@ class MercadoPago extends BaseController
                     'discount_percentage' => !empty($additionalOffer['applicable']) ? (float) ($additionalOffer['value'] ?? 0) : 0,
                     'discount_amount' => (float) ($additionalQuote['discount_amount'] ?? 0),
                     'payment' => 0,
-                    'approved' => 0,
+                    'approved' => $venuePayment ? 1 : 0,
                     'total' => (float) ($additionalQuote['final_amount'] ?? 0),
                     'parcial' => 0,
                     'reservation_rate' => $rate,
                     'diference' => 0,
                     'reservation' => 0,
                     'total_payment' => 0,
-                    'payment_method' => 'Mercado Pago',
+                    'payment_method' => $venuePayment ? 'En cancha' : 'Mercado Pago',
                     'id_preference_parcial' => '',
                     'id_preference_total' => '',
                     'use_offer' => !empty($additionalOffer['applicable']) ? 1 : 0,
@@ -1339,7 +1537,9 @@ class MercadoPago extends BaseController
                     'created_by_type' => 'CLIENTE',
                     'created_by_name' => 'CLIENTE',
                     'created_by_user_id' => null,
-                ]);
+                ];
+                if (! $bookingsHasEmail) unset($additionalBookingPayload['email']);
+                $bookingsModel->insert($additionalBookingPayload);
                 $additionalBookingId = $bookingsModel->getInsertID();
                 if (!$additionalBookingId) {
                     $this->releaseBookingSlot($bookingSlotsModel, (int) $additionalSlotId);
@@ -1350,6 +1550,32 @@ class MercadoPago extends BaseController
                 $bookingSlotsModel->update($additionalSlotId, ['booking_id' => $additionalBookingId]);
                 $bookingArr['additionalSlotId'] = $additionalSlotId;
                 $bookingArr['additionalBookingId'] = $additionalBookingId;
+            }
+
+            if ($testMode || $venuePayment) {
+                $confirmedData = [
+                    'approved' => 1,
+                    'payment' => 0,
+                    'reservation' => 0,
+                    'total_payment' => 0,
+                    'payment_method' => $venuePayment ? 'En cancha' : 'Modo prueba',
+                    'mp' => 0,
+                ];
+                $bookingsModel->update($bookingId, $confirmedData);
+                $bookingSlotsModel->update($slotId, ['status' => 'confirmed', 'expires_at' => null]);
+                if (! empty($additionalBookingId)) {
+                    $bookingsModel->update($additionalBookingId, $confirmedData);
+                    $bookingSlotsModel->update($additionalSlotId, ['status' => 'confirmed', 'expires_at' => null]);
+                }
+                $this->linkPlayerBooking((int) $bookingId);
+                if (! empty($additionalBookingId)) $this->linkPlayerBooking((int) $additionalBookingId);
+                $this->updatePlayerProfileFromBooking($bookingArr);
+                if ($matchOptions && (int) session()->get('player_id') > 0) (new \App\Libraries\PlayerMatchPublicationService())->queue((int) $bookingId, (int) session()->get('player_id'), $matchOptions);
+                (new \App\Libraries\PlayerMatchPublicationService())->publishIfEligible((int) $bookingId);
+                // Las reservas confirmadas sin Mercado Pago también deben
+                // avisar a los destinatarios internos configurados.
+                $this->sendBookingEmail((int) $bookingId);
+                return $this->response->setJSON($this->setResponse(null, null, ['bookingId' => $bookingId, 'testMode' => $testMode, 'venuePayment' => $venuePayment], $venuePayment ? 'Reserva confirmada. Cada jugador abona su parte en la cancha.' : 'Reserva confirmada en modo prueba.'));
             }
 
             $mp = new MercadoPagoLibrary();
@@ -1377,9 +1603,27 @@ class MercadoPago extends BaseController
                 ]);
             }
 
+            // Solo las reservas creadas desde una sesión de jugador quedan asociadas.
+            // Las reservas tradicionales y las históricas permanecen sin cambios.
+            $this->linkPlayerBooking((int) $bookingId);
+            if (!empty($additionalBookingId)) {
+                $this->linkPlayerBooking((int) $additionalBookingId);
+            }
+            if ($matchOptions && (int) session()->get('player_id') > 0) {
+                (new \App\Libraries\PlayerMatchPublicationService())->queue((int) $bookingId, (int) session()->get('player_id'), $matchOptions);
+            }
+
+            // Los datos editados durante la reserva se guardan solo después de
+            // crear correctamente la reserva y sus preferencias de pago.
+            $this->updatePlayerProfileFromBooking($bookingArr);
+
             $bookingArr['preferenceIdParcial'] = $preferenceIdParcial;
             $bookingArr['preferenceIdTotal'] = $preferenceIdTotal;
             $bookingArr['bookingId'] = $bookingId;
+
+            // El aviso se envía al crear la reserva pendiente. La confirmación
+            // posterior del webhook no vuelve a disparar el mismo email.
+            $this->sendBookingEmail($bookingId);
 
             $intents = session()->get('mp_intents') ?? [];
             $intents[$preferenceIdParcial] = ['booking' => $bookingArr, 'paid_type' => 'parcial'];
@@ -1396,12 +1640,21 @@ class MercadoPago extends BaseController
                     $this->releaseBookingSlot($bookingSlotsModel ?? new BookingSlotsModel(), (int)$slotId);
                 }
                 if (!empty($additionalBookingId)) {
+                    if ((int) session()->get('player_id') > 0) {
+                        (new PlayerBookingLinksModel())->where('player_id', (int) session()->get('player_id'))->where('booking_id', (int) $additionalBookingId)->delete();
+                    }
                     $bookingsModel = $bookingsModel ?? new BookingsModel();
                     $bookingsModel->delete((int)$additionalBookingId);
                 }
                 if (!empty($bookingId) && $createdBookingInThisAttempt) {
+                    if ((int) session()->get('player_id') > 0) {
+                        (new PlayerBookingLinksModel())->where('player_id', (int) session()->get('player_id'))->where('booking_id', (int) $bookingId)->delete();
+                    }
                     $bookingsModel = $bookingsModel ?? new BookingsModel();
                     $bookingsModel->delete((int)$bookingId);
+                }
+                if (!empty($createdCustomerId)) {
+                    (new CustomersModel())->delete((int) $createdCustomerId);
                 }
             } catch (\Throwable $inner) {
                 log_message('error', 'Error limpiando slot/reserva fallida en setPreference: ' . $inner->getMessage());
@@ -1435,6 +1688,10 @@ class MercadoPago extends BaseController
         }
 
         if (trim((string) ($paymentData['status'] ?? '')) === 'approved') {
+            if (strpos(trim((string) ($paymentData['external_reference'] ?? '')), 'match_participant:') === 0) {
+                $participantResult = (new \App\Libraries\PlayerMatchPaymentService())->confirmMercadoPago($paymentData);
+                return view('mercadoPago/pending', ['title' => !empty($participantResult['confirmed']) ? 'Pago recibido' : 'Pago en revisión', 'message' => !empty($participantResult['confirmed']) ? 'El aporte del partido quedó registrado. La participación se actualizará con la confirmación oficial.' : 'El pago fue recibido, pero todavía no pudo confirmarse.']);
+            }
             $result = $this->confirmApprovedPayment($paymentData, $requestPreferenceId, 'success');
             if (!empty($result['confirmed']) && !empty($result['booking']['id'])) {
                 $mercadoPago = $this->buildMercadoPagoViewRecord($paymentData, $result['mercado_pago'] ?? null);
@@ -1484,6 +1741,10 @@ class MercadoPago extends BaseController
         }
 
         if (trim((string) ($paymentData['status'] ?? '')) === 'approved') {
+            if (strpos(trim((string) ($paymentData['external_reference'] ?? '')), 'match_participant:') === 0) {
+                $participantResult = (new \App\Libraries\PlayerMatchPaymentService())->confirmMercadoPago($paymentData);
+                return $this->response->setJSON($this->setResponse(null, null, ['processed' => true, 'confirmed' => !empty($participantResult['confirmed']), 'duplicate' => !empty($participantResult['duplicate'])], 'Webhook de aporte procesado.'));
+            }
             $result = $this->confirmApprovedPayment($paymentData, $requestPreferenceId, 'webhook');
             return $this->response->setJSON($this->setResponse(null, null, [
                 'processed' => true,
@@ -1572,6 +1833,7 @@ class MercadoPago extends BaseController
         try {
             $bookings = [];
             $bookingIds = [];
+            $cancelledBookingIds = [];
             $slotPairs = [];
 
             if ($bookingId) {
@@ -1702,6 +1964,7 @@ class MercadoPago extends BaseController
 
             if (!empty($bookingIds)) {
                 $bookingIds = array_values(array_unique($bookingIds));
+                (new PlayerBookingLinksModel())->whereIn('booking_id', $bookingIds)->delete();
                 $bookingsModel->whereIn('id', $bookingIds)
                     ->where('approved !=', 1)
                     ->set(['annulled' => 1, 'approved' => 0, 'mp' => 0])
@@ -1709,6 +1972,7 @@ class MercadoPago extends BaseController
 
                 foreach ($bookingIds as $currentBookingId) {
                     $this->releaseActiveSlots($bookingSlotsModel, ['booking_id' => $currentBookingId]);
+                    $cancelledBookingIds[] = $currentBookingId;
                 }
             }
 
@@ -1721,6 +1985,12 @@ class MercadoPago extends BaseController
                         'time_until' => $pair['time_until'],
                     ]);
 
+                    $pairBookings = $bookingsModel->where('date', $pair['date'])
+                        ->where('id_field', $pair['id_field'])
+                        ->where('time_from', $pair['time_from'])
+                        ->where('time_until', $pair['time_until'])
+                        ->where('approved !=', 1)
+                        ->findAll();
                     $bookingsModel->where('date', $pair['date'])
                         ->where('id_field', $pair['id_field'])
                         ->where('time_from', $pair['time_from'])
@@ -1728,7 +1998,14 @@ class MercadoPago extends BaseController
                         ->where('approved !=', 1)
                         ->set(['annulled' => 1, 'approved' => 0, 'mp' => 0])
                         ->update();
+                    foreach ($pairBookings as $pairBooking) {
+                        $cancelledBookingIds[] = (int) ($pairBooking['id'] ?? 0);
+                    }
                 }
+            }
+
+            foreach (array_unique(array_filter($cancelledBookingIds)) as $cancelledBookingId) {
+                $this->sendBookingEmail((int) $cancelledBookingId, ' - ANULADA');
             }
 
             $intents = session()->get('mp_intents') ?? [];
@@ -1751,7 +2028,8 @@ class MercadoPago extends BaseController
             // Respuesta idempotente: si no hubo excepcion, consideramos cancelacion procesada.
             return $this->response->setJSON($this->setResponse(null, null, ['cancelled' => true], 'Reserva pendiente cancelada.'));
         } catch (\Exception $e) {
-            return $this->response->setJSON($this->setResponse(500, true, null, $e->getMessage()));
+            log_message('error', 'Error al cancelar reserva pendiente de Mercado Pago: ' . $e->getMessage());
+            return $this->response->setJSON($this->setResponse(500, true, null, 'No se pudo cancelar la reserva pendiente. Intentá nuevamente.'));
         }
     }
 

@@ -78,7 +78,12 @@ class AvailabilityService
             return false;
         }
 
-        $now = $now ? \DateTimeImmutable::createFromInterface($now)->setTimezone($timezone) : new \DateTimeImmutable('now', $timezone);
+        // DateTimeImmutable::createFromInterface() no existe en PHP 7.4.
+        // El timestamp conserva el instante y permite mantener compatibilidad
+        // con la versión de PHP utilizada por este proyecto.
+        $now = $now
+            ? (new \DateTimeImmutable('@' . $now->getTimestamp()))->setTimezone($timezone)
+            : new \DateTimeImmutable('now', $timezone);
 
         return $start <= $now;
     }
@@ -117,7 +122,17 @@ class AvailabilityService
         }
         $duration = $toMinutes - $fromMinutes;
 
-        $minimum = (int)($service['duration_minutes'] ?? $service['minimum_duration_minutes'] ?? $field['duration_minutes'] ?? $field['block_minutes'] ?? 60);
+        $activeWindow = null;
+        $fieldAvailabilityWindows = !empty($field['variable_duration_by_schedule']) ? ($field['availability_windows'] ?? []) : [];
+        foreach ($fieldAvailabilityWindows as $window) {
+            $windowFrom = $this->slots->timeToMinutes($window['start_time'] ?? '00:00');
+            $windowUntil = $this->slots->timeToMinutes($window['end_time'] ?? '00:00');
+            if ($fromMinutes >= $windowFrom && $fromMinutes < $windowUntil) {
+                $activeWindow = $window;
+                break;
+            }
+        }
+        $minimum = (int)($activeWindow['duration_minutes'] ?? $service['duration_minutes'] ?? $service['minimum_duration_minutes'] ?? $field['duration_minutes'] ?? $field['block_minutes'] ?? 60);
         $interval = (int)($service['slot_interval_minutes'] ?? $service['booking_interval_minutes'] ?? $field['slot_interval_minutes'] ?? $field['block_minutes'] ?? 60);
         if ($minimum <= 0 || $interval <= 0) {
             return 'La configuracion de duracion del servicio no es valida.';
@@ -130,6 +145,11 @@ class AvailabilityService
         $end = $service['closing_time'] ?? null;
         if ($start && $end && ! $this->isInsideServiceHours($from, $to, $start, $end)) {
             return 'El horario seleccionado esta fuera del horario configurado para el servicio.';
+        }
+
+        $windows = $fieldAvailabilityWindows;
+        if ($windows !== [] && ! $this->isInsideFieldAvailability($from, $to, $windows)) {
+            return 'El horario seleccionado esta fuera de la franja disponible para la cancha.';
         }
 
         $builder = $this->bookings->where('date', $date)
@@ -213,6 +233,14 @@ class AvailabilityService
         }
 
         return $fromMinutes >= $startMinutes && $toMinutes <= $endMinutes;
+    }
+
+    private function isInsideFieldAvailability(string $from, string $to, array $windows): bool
+    {
+        foreach ($windows as $window) {
+            if ($this->isInsideServiceHours($from, $to, (string) ($window['start_time'] ?? ''), (string) ($window['end_time'] ?? ''))) return true;
+        }
+        return false;
     }
 
     private function isClosedForDateField($date, $fieldId): bool

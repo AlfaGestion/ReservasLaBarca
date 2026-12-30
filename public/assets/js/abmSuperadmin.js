@@ -28,6 +28,12 @@ const fieldFormModalElement = document.getElementById('fieldFormModal')
 const fieldFormModal = fieldFormModalElement ? new bootstrap.Modal(fieldFormModalElement) : null
 const fieldFormModalTitle = document.getElementById('fieldFormModalTitle')
 const fieldFormMessage = document.getElementById('fieldFormMessage')
+const serviceFormModalElement = document.getElementById('serviceFormModal')
+const serviceFormModal = serviceFormModalElement ? new bootstrap.Modal(serviceFormModalElement) : null
+const serviceFormModalTitle = document.getElementById('serviceFormModalTitle')
+const serviceFormModalBody = document.getElementById('serviceFormModalBody')
+let activeServiceForm = null
+let activeServiceFormPlaceholder = null
 const serviceFieldsTableBody = document.getElementById('serviceFieldsTableBody')
 const adminTabs = new bootstrap.Tab(document.getElementById('nav-tab'))
 const toggleCancelReservations = document.getElementById('toggleCancelReservations')
@@ -47,6 +53,7 @@ const closuresTabList = document.getElementById('closuresTabList')
 const configPanel = document.getElementById('configPanel')
 const closureTextConfig = document.getElementById('closureTextConfig')
 const bookingEmailConfig = document.getElementById('bookingEmailConfig')
+const bookingEmailSubjectConfig = document.getElementById('bookingEmailSubjectConfig')
 const rateHistoryModalElement = document.getElementById('rateHistoryModal')
 const rateHistoryModal = rateHistoryModalElement ? new bootstrap.Modal(rateHistoryModalElement) : null
 const rateHistoryTable = document.getElementById('rateHistoryTable')
@@ -97,6 +104,11 @@ function normalizePriceInputValue(input) {
     if (!input) return
     const number = parseLocalizedPrice(input.value)
     input.value = formatPriceInputAR(number)
+}
+
+function normalizeAvailabilityPriceInput(input) {
+    if (!input || !String(input.value || '').trim()) return
+    input.value = formatPriceInputAR(parseLocalizedPrice(input.value))
 }
 
 function minutesToHuman(minutes) {
@@ -172,6 +184,37 @@ function initServiceConfigForms(scope = document) {
 
 initServiceConfigForms()
 hydrateHistoryContainers().catch(() => {})
+
+function openServiceFormModal(form, title) {
+    if (!form || !serviceFormModal || !serviceFormModalBody) return
+    activeServiceForm = form
+    activeServiceFormPlaceholder = document.createComment('service-form-placeholder')
+    form.parentNode.insertBefore(activeServiceFormPlaceholder, form)
+    serviceFormModalBody.replaceChildren(form)
+    const serviceName = form.querySelector('[name="name"]')?.value?.trim() || ''
+    if (serviceFormModalTitle) serviceFormModalTitle.textContent = serviceName ? `${title}: ${serviceName}` : title
+    const serviceNameInput = form.querySelector('[name="name"]')
+    if (serviceNameInput) {
+        serviceNameInput.oninput = () => {
+            const currentName = serviceNameInput.value.trim()
+            if (serviceFormModalTitle) serviceFormModalTitle.textContent = currentName ? `${title}: ${currentName}` : title
+        }
+    }
+    initServiceConfigForms(serviceFormModalBody)
+    serviceFormModal.show()
+}
+
+if (serviceFormModalElement) {
+    serviceFormModalElement.addEventListener('hidden.bs.modal', () => {
+        if (activeServiceForm && activeServiceFormPlaceholder?.isConnected) {
+            activeServiceFormPlaceholder.parentNode.insertBefore(activeServiceForm, activeServiceFormPlaceholder)
+            activeServiceFormPlaceholder.remove()
+        }
+        activeServiceForm = null
+        activeServiceFormPlaceholder = null
+        if (serviceFormModalBody) serviceFormModalBody.replaceChildren()
+    })
+}
 
 function getServiceTypeOptions() {
     return Array.from(document.querySelectorAll('[name="createServiceTypeOption"]')).map(option => ({
@@ -354,6 +397,7 @@ function showFieldFormMessage(type, message) {
     fieldFormMessage.className = `alert alert-${type}`
     fieldFormMessage.textContent = message
     fieldFormMessage.classList.remove('d-none')
+    fieldFormMessage.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
 }
 
 function clearFieldFormMessage() {
@@ -493,6 +537,8 @@ document.addEventListener('change', (e) => {
     if (priceInput) {
         normalizePriceInputValue(priceInput)
     }
+    const availabilityPrice = e.target.closest('[data-availability-price]')
+    if (availabilityPrice) normalizeAvailabilityPriceInput(availabilityPrice)
 })
 
 document.addEventListener('input', (e) => {
@@ -504,8 +550,12 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('blur', (e) => {
     const priceInput = e.target?.closest?.('input[name="valor"], input[name="valorIluminacion"], input[name="discount_value"]')
-    if (!priceInput) return
-    normalizePriceInputValue(priceInput)
+    if (priceInput) {
+        normalizePriceInputValue(priceInput)
+        return
+    }
+    const availabilityPrice = e.target?.closest?.('[data-availability-price]')
+    if (availabilityPrice) normalizeAvailabilityPriceInput(availabilityPrice)
 }, true)
 
 async function refreshServicesPanelFromServer() {
@@ -530,8 +580,13 @@ document.addEventListener('submit', async (e) => {
     const serviceForm = e.target.closest('.service-config-form')
     if (serviceForm) {
         e.preventDefault()
+        const feedback = serviceForm.querySelector('.service-form-message')
         const submitButton = serviceForm.querySelector('[type="submit"]')
         const originalText = submitButton ? submitButton.textContent : ''
+        if (feedback) {
+            feedback.className = 'service-form-message alert alert-info'
+            feedback.textContent = 'Guardando servicio...'
+        }
         if (submitButton) {
             submitButton.disabled = true
             submitButton.textContent = 'Guardando...'
@@ -550,9 +605,16 @@ document.addEventListener('submit', async (e) => {
                 throw new Error('No se pudo guardar el servicio.')
             }
             await refreshServicesPanelFromServer()
+            if (serviceFormModalElement && serviceFormModalElement.classList.contains('show')) {
+                serviceFormModal.hide()
+            }
         } catch (error) {
             console.error('Error:', error)
-            alert('No se pudo guardar el servicio. Intenta nuevamente.')
+            if (feedback) {
+                feedback.className = 'service-form-message alert alert-danger'
+                feedback.textContent = 'No se pudo guardar el servicio. Intenta nuevamente.'
+                feedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+            }
         } finally {
             if (submitButton) {
                 submitButton.disabled = false
@@ -576,6 +638,7 @@ document.addEventListener('submit', async (e) => {
     }
 
     try {
+        syncFieldAvailability(form)
         const formData = new FormData(form)
         const response = await fetch(form.action, {
             method: 'POST',
@@ -629,13 +692,8 @@ document.addEventListener('click', async (e) => {
         if (serviceEditAction) {
             const panel = document.getElementById(`serviceEditPanel${serviceEditAction.dataset.serviceId}`)
             if (!panel) return
-            document.querySelectorAll('.service-edit-panel').forEach(row => {
-                if (row !== panel) row.classList.add('d-none')
-            })
-            panel.classList.toggle('d-none')
-            if (!panel.classList.contains('d-none')) {
-                panel.scrollIntoView({ behavior: 'smooth', block: 'center' })
-            }
+            const form = panel.querySelector('.service-config-form')
+            openServiceFormModal(form, 'Editar servicio')
             return
         }
 
@@ -645,11 +703,8 @@ document.addEventListener('click', async (e) => {
             if (servicesPanelIsActive) {
                 const currentNewServicePanel = document.getElementById('newServicePanel')
                 if (!currentNewServicePanel) return
-                currentNewServicePanel.classList.toggle('d-none')
-                document.querySelectorAll('.service-edit-panel').forEach(row => row.classList.add('d-none'))
-                if (!currentNewServicePanel.classList.contains('d-none')) {
-                    currentNewServicePanel.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                }
+                const form = currentNewServicePanel.querySelector('.service-config-form')
+                openServiceFormModal(form, 'Nuevo servicio')
                 return
             }
             setFieldModalMode('create')
@@ -824,10 +879,52 @@ document.addEventListener('click', async (e) => {
             const payload = {
                 textoCierre: closureTextConfig ? closureTextConfig.value : '',
                 emailReservas: bookingEmailConfig ? bookingEmailConfig.value : '',
+                emailReservasAsunto: bookingEmailSubjectConfig ? bookingEmailSubjectConfig.value : '',
             }
             await saveConfigGeneral(payload)
             if (configPanel) {
                 configPanel.classList.add('d-none')
+            }
+        } else if (e.target.id == 'updateDatabase' || e.target.closest('#updateDatabase')) {
+            const updateButton = document.getElementById('updateDatabase')
+            const confirmed = await showStyledConfirm({
+                title: 'Actualizar base de datos',
+                message: '<p class="mb-0">Se ejecutarán las migraciones pendientes del sistema. ¿Querés continuar?</p>',
+                acceptText: 'Actualizar',
+                cancelText: 'Cancelar'
+            })
+            if (!confirmed) return
+
+            if (updateButton) {
+                updateButton.disabled = true
+                updateButton.dataset.originalText = updateButton.innerHTML
+                updateButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i>Actualizando...'
+            }
+
+            try {
+                const response = await fetch(`${baseUrl}updateDatabase`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+                    },
+                    body: JSON.stringify({}),
+                })
+                const responseData = await response.json()
+                if (!response.ok || responseData.error) {
+                    alert(responseData.message || 'No se pudo actualizar la base de datos.')
+                    return
+                }
+                alert(responseData.message || 'La base de datos quedó actualizada correctamente.')
+            } catch (error) {
+                console.error('Error al actualizar la base de datos:', error)
+                alert('No se pudo actualizar la base de datos. Intentá nuevamente.')
+            } finally {
+                if (updateButton) {
+                    updateButton.disabled = false
+                    updateButton.innerHTML = updateButton.dataset.originalText || 'Actualizar base de datos'
+                }
             }
         } else if (e.target.id == 'cancelCancelReservations') {
             if (cancelReservationsResult) {
@@ -1637,87 +1734,156 @@ function fillDiv(field) {
     }).join('')
     const basePriceDisplay = formatPriceInputAR(field.value || 0)
     const nightPriceDisplay = formatPriceInputAR(field.ilumination_value || 0)
+    const availabilityWindows = Array.isArray(field.availability_windows) ? field.availability_windows : []
+    const availabilityRows = availabilityWindows.length > 0 ? availabilityWindows : [{ start_time: '', end_time: '' }]
+    const availabilityRowsHtml = availabilityRows.map(window => `
+                        <div class="field-availability-row d-flex gap-2 align-items-center mb-2">
+                            <label class="field-availability-control flex-fill"><span class="small text-muted">Desde</span><input type="time" class="form-control" data-availability-start value="${escapeHtml(String(window.start_time || '').slice(0, 5))}" aria-label="Desde"></label>
+                            <span class="text-muted pb-2">a</span>
+                            <label class="field-availability-control flex-fill"><span class="small text-muted">Hasta</span><input type="time" class="form-control" data-availability-end value="${escapeHtml(String(window.end_time || '').slice(0, 5))}" aria-label="Hasta"></label>
+                            <label class="field-availability-control flex-fill"><span class="small text-muted">Duración (min)</span><input type="number" class="form-control" data-availability-duration min="15" step="15" value="${escapeHtml(String(window.duration_minutes || field.duration_minutes || field.block_minutes || 60))}" aria-label="Duración de la franja" placeholder="Minutos"></label>
+                            <label class="field-availability-control flex-fill"><span class="small text-muted">Precio</span><input type="text" class="form-control" data-availability-price value="${escapeHtml(window.price ? formatPriceInputAR(window.price) : '')}" aria-label="Precio de la franja" placeholder="0,00" inputmode="decimal"></label>
+                            <button type="button" class="btn btn-outline-danger btn-sm field-availability-remove" aria-label="Quitar franja">&times;</button>
+                            <small class="field-availability-hint text-muted w-100"></small>
+                        </div>`).join('')
 
     const div = `
         <div class="editFields" id="editFields">
-            <form action="${webBaseUrl}editField/${field.id}" method="POST" class="field-ajax-form">
-
-                <div class="form-check form-switch mt-4">
-                    <input class="form-check-input" type="checkbox" role="switch" name="disabled" id="disableField" ${disabledCheck}>
-                    <label class="form-check-label" for="disableField">Deshabilitar servicio</label>
-                </div>
-
-                <div class="input-group mt-3 mb-3">
-                    <span class="input-group-text" id="basic-addon1">Nombre servicio</span>
-                    <input type="text" class="form-control" value="${escapeHtml(field.name)}" name="nombre" placeholder="Ingrese el nombre del servicio" aria-label="Nombre servicio" aria-describedby="basic-addon1">
-                </div>
-
-                <div class="mb-3">
-                    <label class="form-label d-block mb-2">Tipo de reserva</label>
-                    <select class="form-select visually-hidden" name="serviceType" id="${serviceSelectId}" aria-hidden="true" tabindex="-1">
-${serviceSelectOptions}
-                    </select>
-                    <div class="service-type-options">
-${serviceRadioOptions}
+            <form action="${webBaseUrl}editField/${field.id}" method="POST" class="field-ajax-form field-editor-form">
+                <section class="field-editor-section field-editor-section--main">
+                    <div class="field-editor-section-heading">
+                        <div><span class="field-editor-eyebrow">Configuración</span><h6>Datos principales</h6></div>
+                        <label class="field-editor-switch"><input class="form-check-input" type="checkbox" role="switch" name="disabled" id="disableField" ${disabledCheck}><span>Servicio deshabilitado</span></label>
                     </div>
-                </div>
-
-                <div class="edit-field-frame mb-3">
-                    <div class="edit-field-frame-title">Servicio</div>
-                    <div class="input-group mb-3">
-                        <span class="input-group-text">Duracion del servicio</span>
-                        <input type="number" class="form-control" id="${blockMinutesId}" value="${blockMinutes}" name="blockMinutes" min="30" step="30" aria-label="Duracion del servicio">
+                    <div class="field-editor-grid field-editor-grid--identity">
+                        <label class="field-editor-field field-editor-field--wide"><span>Nombre del servicio</span><input type="text" class="form-control" value="${escapeHtml(field.name)}" name="nombre" placeholder="Ej.: Cancha 1" required></label>
+                        <div class="field-editor-field"><span>Tipo de reserva</span>
+                            <select class="form-select visually-hidden" name="serviceType" id="${serviceSelectId}" aria-hidden="true" tabindex="-1">${serviceSelectOptions}</select>
+                            <div class="service-type-options field-editor-service-types">${serviceRadioOptions}</div>
+                        </div>
                     </div>
+                </section>
 
-                    <div class="input-group mb-3">
-                        <span class="input-group-text" id="basic-addon3">Medidas</span>
-                        <input type="text" class="form-control" value="${escapeHtml(field.sizes || '')}" name="medidas" placeholder="Ingrese las medidas de la cancha" aria-label="Medidas" aria-describedby="basic-addon3">
+                <section class="field-editor-section">
+                    <div class="field-editor-section-heading"><div><span class="field-editor-eyebrow">Información</span><h6>Características del recurso</h6></div><span class="field-editor-helper">Completá solo lo que quieras mostrar.</span></div>
+                    <div class="field-editor-grid">
+                        <label class="field-editor-field"><span>Duración del servicio <small>(minutos)</small></span><input type="number" class="form-control" id="${blockMinutesId}" value="${blockMinutes}" name="blockMinutes" min="30" step="30" required></label>
+                        <label class="field-editor-field"><span>Medidas</span><input type="text" class="form-control" value="${escapeHtml(field.sizes || '')}" name="medidas" placeholder="Ej.: 40 x 20 m"></label>
+                        <label class="field-editor-field"><span>Tipo de piso</span><input type="text" class="form-control" value="${escapeHtml(field.floor_type || '')}" name="tipoPiso" placeholder="Ej.: Sintético"></label>
+                        <label class="field-editor-field"><span>Detalle <small>(opcional)</small></span><input type="text" class="form-control" value="${escapeHtml(field.field_type || '')}" name="tipoCancha" placeholder="Ej.: Con iluminación"></label>
                     </div>
+                    <label class="field-editor-check"><input class="form-check-input" type="checkbox" name="tipoTecho" role="switch" id="tipoTechoEdit${field.id}" ${roofedCheck}><span>Cancha techada</span></label>
+                </section>
 
-                    <div class="input-group mb-3">
-                        <span class="input-group-text" id="basic-addon2">Tipo de piso</span>
-                        <input type="text" class="form-control" value="${escapeHtml(field.floor_type || '')}" name="tipoPiso" placeholder="Ingrese el tipo de piso de la cancha" aria-label="Tipo piso" aria-describedby="basic-addon2">
+                <section class="field-editor-section field-editor-section--prices">
+                    <div class="field-editor-section-heading"><div><span class="field-editor-eyebrow">Tarifas</span><h6>Precios del servicio</h6></div><span class="field-editor-helper">Valores en pesos argentinos.</span></div>
+                    <div class="field-editor-price-grid">
+                        <label class="field-editor-price"><span>Precio base</span><div class="field-editor-price-input"><b>$</b><input type="text" class="form-control" value="${escapeHtml(basePriceDisplay)}" name="valor" placeholder="0,00" inputmode="decimal" aria-label="Valor base" required></div><small>Se aplica durante el horario normal.</small></label>
+                        <label class="field-editor-price"><span>Precio nocturno</span><div class="field-editor-price-input"><b>$</b><input type="text" class="form-control" value="${escapeHtml(nightPriceDisplay)}" name="valorIluminacion" placeholder="0,00" inputmode="decimal" aria-label="Valor nocturno"></div><small>Si queda vacío, usa el precio base.</small></label>
                     </div>
+                </section>
 
-                    <div class="input-group mb-0">
-                        <span class="input-group-text" id="basic-addon4">Detalle</span>
-                        <input type="text" class="form-control" value="${escapeHtml(field.field_type || '')}" name="tipoCancha" placeholder="Detalle opcional" aria-label="Detalle" aria-describedby="basic-addon4">
-                    </div>
-                </div>
+                <section class="field-editor-section">
+                    <div class="field-editor-section-heading"><div><span class="field-editor-eyebrow">Disponibilidad</span><h6>Franjas horarias de la cancha</h6></div><span class="field-editor-helper">Si no cargás ninguna, se usa el horario general del servicio.</span></div>
+                    <input type="hidden" name="availability_windows_json" data-availability-json value="[]">
+                    <div data-availability-rows>${availabilityRowsHtml}</div>
+                    <button type="button" class="btn btn-sm btn-outline-primary field-availability-add"><i class="fa-solid fa-plus me-1"></i>Agregar franja</button>
+                </section>
 
-                <div class="form-check form-switch">
-                    <input class="form-check-input" type="checkbox" name="tipoTecho" role="switch" id="tipoTechoEdit${field.id}" ${roofedCheck}>
-                    <label class="form-check-label" for="tipoTechoEdit${field.id}">Es techada</label>
-                </div>
+                <section class="field-editor-section field-editor-history"><div class="field-editor-section-heading"><div><span class="field-editor-eyebrow">Registro</span><h6>Historial de cambios</h6></div></div><div class="admin-history-list" data-history-entity="field" data-history-entity-id="${escapeHtml(field.id)}"><div class="text-muted small">Cargando historial...</div></div></section>
 
-                <div class="edit-field-frame mb-3 mt-3">
-                    <div class="edit-field-frame-title">Precios</div>
-                    <div class="input-group mb-3">
-                        <span class="input-group-text">Base</span>
-                        <input type="text" class="form-control" value="${escapeHtml(basePriceDisplay)}" name="valor" placeholder="Ej: 40,00" inputmode="decimal" aria-label="Valor base">
-                    </div>
-
-                    <div class="input-group mb-0">
-                        <span class="input-group-text">Nocturno</span>
-                        <input type="text" class="form-control" value="${escapeHtml(nightPriceDisplay)}" name="valorIluminacion" placeholder="Ej: 50,00 (opcional)" inputmode="decimal" aria-label="Valor nocturno">
-                    </div>
-                </div>
-
-                <div class="service-config-section mb-3">
-                    <h6>Historial de cambios</h6>
-                    <div class="admin-history-list" data-history-entity="field" data-history-entity-id="${escapeHtml(field.id)}">
-                        <div class="text-muted small">Cargando historial...</div>
-                    </div>
-                </div>
-
-                <button type="submit" class="btn btn-success">Guardar</button>
-                <button type="button" class="btn btn-danger" data-bs-dismiss="modal">Cancelar</button>
+                <div class="field-editor-actions"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button><button type="submit" class="btn btn-primary"><i class="fa-solid fa-floppy-disk me-1"></i>Guardar cambios</button></div>
             </form>
         </div>
         `
 
     editFieldDiv.innerHTML = div
+    refreshAvailabilityHints(editFieldDiv)
     hydrateHistoryContainers(editFieldDiv).catch(() => {})
 }
+
+function syncFieldAvailability(form) {
+    const target = form?.querySelector('[data-availability-json]')
+    if (!target) return
+    const rows = Array.from(form.querySelectorAll('.field-availability-row')).map(row => ({
+        start: row.querySelector('[data-availability-start]')?.value || '',
+        end: row.querySelector('[data-availability-end]')?.value || '',
+        duration: row.querySelector('[data-availability-duration]')?.value || '',
+        price: row.querySelector('[data-availability-price]')?.value || '',
+    })).filter(row => row.start && row.end)
+    target.value = JSON.stringify(rows)
+}
+
+function availabilityTimeToMinutes(value) {
+    const parts = String(value || '').split(':').map(Number)
+    return parts.length === 2 && parts.every(Number.isFinite) ? (parts[0] * 60) + parts[1] : null
+}
+
+function availabilityMinutesToTime(value) {
+    const normalized = ((value % 1440) + 1440) % 1440
+    return `${String(Math.floor(normalized / 60)).padStart(2, '0')}:${String(normalized % 60).padStart(2, '0')}`
+}
+
+function refreshAvailabilityHints(root) {
+    const form = root?.closest?.('form') || root
+    if (!form) return
+    form.querySelectorAll('.field-availability-row').forEach(row => {
+        const durationInput = row.querySelector('[data-availability-duration]') || form.querySelector('input[name="blockMinutes"]')
+        const duration = Math.max(15, Number(durationInput?.value || 60))
+        const start = availabilityTimeToMinutes(row.querySelector('[data-availability-start]')?.value)
+        const end = availabilityTimeToMinutes(row.querySelector('[data-availability-end]')?.value)
+        const hint = row.querySelector('.field-availability-hint')
+        if (!hint) return
+        if (start === null || end === null) {
+            hint.textContent = ''
+            return
+        }
+        const latestStart = end - duration
+        if (latestStart < start) {
+            hint.textContent = 'La franja no alcanza para completar un turno de ' + duration + ' minutos.'
+            hint.className = 'field-availability-hint text-danger w-100'
+            return
+        }
+        hint.textContent = `Inicios permitidos: ${availabilityMinutesToTime(start)} a ${availabilityMinutesToTime(latestStart)} · el turno termina como máximo a las ${availabilityMinutesToTime(end)}`
+        hint.className = 'field-availability-hint text-muted w-100'
+    })
+}
+
+function updateAvailabilityFieldState(event) {
+    const input = event.target.closest?.('.field-editor-form [data-availability-start], .field-editor-form [data-availability-end], .field-editor-form [data-availability-duration], .field-editor-form [data-availability-price], .field-editor-form input[name="blockMinutes"]')
+    if (!input) return
+    const form = input.closest('.field-editor-form')
+    refreshAvailabilityHints(input)
+    syncFieldAvailability(form)
+}
+
+document.addEventListener('input', updateAvailabilityFieldState)
+document.addEventListener('change', updateAvailabilityFieldState)
+
+document.addEventListener('click', (event) => {
+    const add = event.target.closest?.('.field-availability-add')
+    if (add) {
+        const container = add.parentElement.querySelector('[data-availability-rows]')
+        if (!container) return
+        const defaultDuration = container.closest('form')?.querySelector('input[name="blockMinutes"]')?.value || 60
+        const row = document.createElement('div')
+        row.className = 'field-availability-row d-flex gap-2 align-items-center mb-2'
+        row.innerHTML = `<label class="field-availability-control flex-fill"><span class="small text-muted">Desde</span><input type="time" class="form-control" data-availability-start aria-label="Desde"></label><span class="text-muted pb-2">a</span><label class="field-availability-control flex-fill"><span class="small text-muted">Hasta</span><input type="time" class="form-control" data-availability-end aria-label="Hasta"></label><label class="field-availability-control flex-fill"><span class="small text-muted">Duración (min)</span><input type="number" class="form-control" data-availability-duration min="15" step="15" value="${escapeHtml(String(defaultDuration))}" aria-label="Duración de la franja" placeholder="Minutos"></label><label class="field-availability-control flex-fill"><span class="small text-muted">Precio</span><input type="text" class="form-control" data-availability-price aria-label="Precio de la franja" placeholder="0,00" inputmode="decimal"></label><button type="button" class="btn btn-outline-danger btn-sm field-availability-remove mb-1" aria-label="Quitar franja">&times;</button><small class="field-availability-hint text-muted w-100"></small>`
+        container.appendChild(row)
+        return
+    }
+    const remove = event.target.closest?.('.field-availability-remove')
+    if (remove) {
+        const row = remove.closest('.field-availability-row')
+        const container = row?.parentElement
+        row?.remove()
+        if (container && !container.querySelector('.field-availability-row')) {
+            const empty = document.createElement('div')
+            empty.className = 'field-availability-row d-flex gap-2 align-items-center mb-2'
+            empty.innerHTML = '<label class="field-availability-control flex-fill"><span class="small text-muted">Desde</span><input type="time" class="form-control" data-availability-start aria-label="Desde"></label><span class="text-muted pb-2">a</span><label class="field-availability-control flex-fill"><span class="small text-muted">Hasta</span><input type="time" class="form-control" data-availability-end aria-label="Hasta"></label><label class="field-availability-control flex-fill"><span class="small text-muted">Duración (min)</span><input type="number" class="form-control" data-availability-duration min="15" step="15" value="60" aria-label="Duración de la franja" placeholder="Minutos"></label><label class="field-availability-control flex-fill"><span class="small text-muted">Precio</span><input type="text" class="form-control" data-availability-price aria-label="Precio de la franja" placeholder="0,00" inputmode="decimal"></label><button type="button" class="btn btn-outline-danger btn-sm field-availability-remove mb-1" aria-label="Quitar franja">&times;</button><small class="field-availability-hint text-muted w-100"></small>'
+            container.appendChild(empty)
+        }
+    }
+})
 
 

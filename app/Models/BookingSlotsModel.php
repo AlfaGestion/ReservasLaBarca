@@ -112,6 +112,24 @@ class BookingSlotsModel extends Model
         }
 
         foreach ($builder->findAll() as $slot) {
+            // Un slot confirmado sin reserva asociada quedó huérfano por un
+            // fallo durante el alta. No debe bloquear nuevas reservas.
+            $booking = null;
+            if (($slot['status'] ?? '') !== 'pending' && !empty($slot['booking_id'])) {
+                $booking = $this->db->table('bookings')
+                    ->select('id, annulled')
+                    ->where('id', (int) $slot['booking_id'])
+                    ->get()
+                    ->getRowArray();
+            }
+
+            if (($slot['status'] ?? '') !== 'pending' && (empty($slot['booking_id']) || !$booking || (int) ($booking['annulled'] ?? 0) === 1)) {
+                // No modificarlo durante esta consulta: algunas instalaciones
+                // tienen un índice único que también contempla los slots
+                // inactivos y la actualización puede provocar otro conflicto.
+                continue;
+            }
+
             if ($this->rangesOverlap($timeFrom, $timeUntil, $slot['time_from'], $slot['time_until'])) {
                 return true;
             }
@@ -138,6 +156,54 @@ class BookingSlotsModel extends Model
         try {
             if ($this->hasActiveOverlap($date, $fieldId, $slotData['time_from'], $slotData['time_until'], $ignoreBookingId)) {
                 return false;
+            }
+
+            // Revisar todas las filas exactas porque algunas bases tienen
+            // históricos inactivos y una fila activa huérfana para el mismo
+            // horario. El índice único impide reactivar la histórica hasta
+            // retirar la fila activa inválida.
+            $sameSlots = $this->where('date', $date)
+                ->where('id_field', $fieldId)
+                ->where('time_from', $slotData['time_from'])
+                ->where('time_until', $slotData['time_until'])
+                ->orderBy('id', 'ASC')
+                ->findAll();
+
+            $reusableSlot = null;
+            foreach ($sameSlots as $sameSlot) {
+                $pendingIsActive = ($sameSlot['status'] ?? '') === 'pending'
+                    && (int) ($sameSlot['active'] ?? 0) === 1
+                    && !empty($sameSlot['expires_at'])
+                    && strtotime($sameSlot['expires_at']) >= time();
+
+                $bookingIsActive = false;
+                if (!empty($sameSlot['booking_id'])) {
+                    $booking = $this->db->table('bookings')
+                        ->select('id, annulled')
+                        ->where('id', (int) $sameSlot['booking_id'])
+                        ->get()
+                        ->getRowArray();
+                    $bookingIsActive = $booking && (int) ($booking['annulled'] ?? 0) !== 1;
+                }
+
+                if ($pendingIsActive || $bookingIsActive) {
+                    return false;
+                }
+
+                if ((int) ($sameSlot['active'] ?? 0) === 1) {
+                    // Solo se elimina la fila de control sin reserva válida.
+                    $this->delete((int) $sameSlot['id']);
+                } elseif ($reusableSlot === null) {
+                    $reusableSlot = $sameSlot;
+                }
+            }
+
+            if ($reusableSlot !== null) {
+                // El booking_id anterior puede apuntar a una reserva borrada
+                // o anulada; dejarlo en NULL permite asignar el nuevo booking.
+                $slotData['booking_id'] = null;
+                $this->update((int) $reusableSlot['id'], $slotData);
+                return (int) $reusableSlot['id'];
             }
 
             try {

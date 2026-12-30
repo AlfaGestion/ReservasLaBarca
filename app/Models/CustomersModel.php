@@ -13,7 +13,7 @@ class CustomersModel extends Model
     protected $returnType       = 'array';
     protected $useSoftDeletes   = false;
     protected $protectFields    = true;
-    protected $allowedFields    = ['name', 'last_name', 'dni', 'phone', 'offer', 'quantity', 'city'];
+    protected $allowedFields    = ['name', 'last_name', 'dni', 'phone', 'email', 'offer', 'quantity', 'city'];
 
     // Dates
     protected $useTimestamps = false;
@@ -38,6 +38,24 @@ class CustomersModel extends Model
     protected $afterFind      = [];
     protected $beforeDelete   = [];
     protected $afterDelete    = [];
+
+    /**
+     * Compatibilidad con instalaciones que todavía no ejecutaron la
+     * migración de email. Evita que el alta de una reserva falle por esa
+     * columna opcional ausente.
+     */
+    protected function initialize()
+    {
+        parent::initialize();
+
+        try {
+            if (! $this->db->fieldExists('email', $this->table)) {
+                $this->allowedFields = array_values(array_diff($this->allowedFields, ['email']));
+            }
+        } catch (\Throwable $e) {
+            // No impedir el uso del modelo por una comprobación auxiliar.
+        }
+    }
 
     public function getCustomers()
     {
