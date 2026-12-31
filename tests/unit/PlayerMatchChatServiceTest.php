@@ -24,4 +24,22 @@ final class PlayerMatchChatServiceTest extends CIUnitTestCase
 
         $this->assertFalse($service->canPlayerModerateMatch([], 42));
     }
+
+    public function testPlayerPayloadDoesNotExposeDeletedMessageContent(): void
+    {
+        $service = new PlayerMatchChatService();
+        $method = (new ReflectionClass($service))->getMethod('redactMessages');
+        $method->setAccessible(true);
+
+        $result = $method->invoke($service, [[
+            'id' => 10,
+            'message' => 'Contenido moderado',
+            'deleted_at' => '2026-12-31 12:00:00',
+            'reply_to_message' => 'Respuesta original',
+            'reply_to_deleted_at' => '2026-12-31 12:01:00',
+        ]]);
+
+        $this->assertSame('', $result[0]['message']);
+        $this->assertSame('', $result[0]['reply_to_message']);
+    }
 }

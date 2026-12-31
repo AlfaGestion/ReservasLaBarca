@@ -25,11 +25,50 @@ class PlayerMatchChatService
     {
         if (! $this->available() || $matchId <= 0) return [];
 
-        return $this->messageBuilder()
+        $messages = $this->messageBuilder()
             ->where('m.match_id', $matchId)
             ->orderBy('m.created_at', 'ASC')
             ->orderBy('m.id', 'ASC')
             ->get()->getResultArray();
+
+        return $this->redactMessages($messages);
+    }
+
+    /**
+     * Devuelve una página del historial. Sin cursor trae los mensajes más
+     * recientes; con after_id trae solamente los nuevos y con before_id
+     * permite cargar mensajes anteriores sin mover el scroll del usuario.
+     */
+    public function messagePage(int $matchId, int $beforeId = 0, int $afterId = 0, int $limit = 50, string $changesSince = ''): array
+    {
+        if (! $this->available() || $matchId <= 0) return ['messages' => [], 'has_more' => false, 'next_before_id' => 0];
+
+        $limit = max(10, min(100, $limit));
+        $builder = $this->messageBuilder()->where('m.match_id', $matchId);
+        $loadingOlder = $beforeId > 0;
+        $loadingNewer = ! $loadingOlder && $afterId > 0;
+        if ($loadingOlder) {
+            $builder->where('m.id <', $beforeId)->orderBy('m.id', 'DESC');
+        } elseif ($loadingNewer) {
+            $builder->groupStart()->where('m.id >', $afterId);
+            if ($changesSince !== '') $builder->orWhere('m.deleted_at >=', $changesSince);
+            $builder->groupEnd()->orderBy('m.id', 'ASC');
+        } else {
+            $builder->orderBy('m.id', 'DESC');
+        }
+
+        $rows = $builder->get($limit + 1)->getResultArray();
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) $rows = array_slice($rows, 0, $limit);
+        if (! $loadingNewer) $rows = array_reverse($rows);
+        $rows = $this->redactMessages($rows);
+
+        return [
+            'messages' => $rows,
+            'has_more' => $hasMore,
+            'next_before_id' => $rows !== [] ? (int) $rows[0]['id'] : 0,
+            'last_message_id' => $rows !== [] ? (int) $rows[count($rows) - 1]['id'] : 0,
+        ];
     }
 
     public function pinnedMessage(int $matchId): ?array
@@ -43,7 +82,7 @@ class PlayerMatchChatService
             ->orderBy('m.pinned_at', 'DESC')
             ->get()->getRowArray();
 
-        return $message ?: null;
+        return $message ? $this->redactMessages([$message])[0] : null;
     }
 
     /**
@@ -136,17 +175,25 @@ class PlayerMatchChatService
         return $match ? $this->canPlayerModerateMatch($match, $playerId) : false;
     }
 
-    public function markRead(int $matchId, int $playerId): array
+    public function markRead(int $matchId, int $playerId, int $lastReadMessageId = 0): array
     {
         if (! $this->canPlayerAccess($matchId, $playerId) || ! $this->db->tableExists('player_match_chat_reads')) {
             return ['ok' => false, 'unread' => $this->unreadTotal($playerId)];
         }
 
-        $last = $this->db->table('player_match_messages')
+        if ($lastReadMessageId <= 0) return ['ok' => true, 'unread' => $this->unreadTotal($playerId)];
+        $visibleMessage = $this->db->table('player_match_messages')
+            ->select('id')
+            ->where('match_id', $matchId)
+            ->where('id', $lastReadMessageId)
+            ->get()->getRowArray();
+        if (! $visibleMessage) return ['ok' => true, 'unread' => $this->unreadTotal($playerId)];
+        $lastId = (int) $visibleMessage['id'];
+        $latest = $this->db->table('player_match_messages')
             ->selectMax('id', 'last_id')
             ->where('match_id', $matchId)
             ->get()->getRowArray();
-        $lastId = (int) ($last['last_id'] ?? 0);
+        $latestId = (int) ($latest['last_id'] ?? 0);
         $now = date('Y-m-d H:i:s');
         $sql = 'INSERT INTO player_match_chat_reads (player_id, match_id, last_read_message_id, last_read_at, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?)
@@ -154,7 +201,7 @@ class PlayerMatchChatService
                     last_read_message_id = GREATEST(last_read_message_id, VALUES(last_read_message_id)),
                     last_read_at = VALUES(last_read_at), updated_at = VALUES(updated_at)';
         $this->db->query($sql, [$playerId, $matchId, $lastId, $now, $now, $now]);
-        (new PlayerNotificationService())->markMatchChatRead($playerId, $matchId);
+        if ($lastId >= $latestId) (new PlayerNotificationService())->markMatchChatRead($playerId, $matchId);
 
         return ['ok' => true, 'unread' => $this->unreadTotal($playerId)];
     }
@@ -177,13 +224,19 @@ class PlayerMatchChatService
 
     public function pinMessage(int $matchId, int $messageId, string $actorType, int $actorId): array
     {
-        $message = $this->messageById($matchId, $messageId);
-        if (! $message) return ['ok' => false, 'message' => 'No encontramos ese mensaje.'];
-        if (! empty($message['deleted_at'])) return ['ok' => false, 'message' => 'No se puede fijar un mensaje eliminado.'];
         if (! $this->canModerate($matchId, $actorType, $actorId)) return ['ok' => false, 'message' => 'No tenés permisos para fijar mensajes.'];
 
         $this->db->transStart();
         $this->lockMatch($matchId);
+        $message = $this->messageById($matchId, $messageId, true);
+        if (! $message) {
+            $this->db->transComplete();
+            return ['ok' => false, 'message' => 'No encontramos ese mensaje.'];
+        }
+        if (! empty($message['deleted_at'])) {
+            $this->db->transComplete();
+            return ['ok' => false, 'message' => 'No se puede fijar un mensaje eliminado.'];
+        }
         $current = $this->lockedPinnedMessage($matchId);
         if ($current && (int) $current['id'] === $messageId) {
             $this->db->transComplete();
@@ -243,6 +296,7 @@ class PlayerMatchChatService
         $this->db->transComplete();
 
         if ($this->db->transStatus() === false) return ['ok' => false, 'message' => 'No pudimos eliminar el mensaje.'];
+        (new PlayerNotificationService())->redactMatchChatNotifications($matchId);
         return ['ok' => true, 'message' => 'Mensaje eliminado por la administración.'];
     }
 
@@ -307,6 +361,17 @@ class PlayerMatchChatService
     {
         if (($message['sender_type'] ?? '') === 'admin') return 'Administración';
         return trim(($message['sender_first_name'] ?? '') . ' ' . ($message['sender_last_name'] ?? '')) ?: 'Jugador';
+    }
+
+    private function redactMessages(array $messages): array
+    {
+        foreach ($messages as &$message) {
+            if (! empty($message['deleted_at'])) $message['message'] = '';
+            if (! empty($message['reply_to_deleted_at'])) $message['reply_to_message'] = '';
+        }
+        unset($message);
+
+        return $messages;
     }
 
     private function validReply(int $matchId, ?int $replyToMessageId): bool

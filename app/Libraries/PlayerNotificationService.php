@@ -95,6 +95,17 @@ class PlayerNotificationService
             ->update();
     }
 
+    public function redactMatchChatNotifications(int $matchId): bool
+    {
+        if ($matchId <= 0 || ! $this->isAvailable()) return false;
+
+        return (bool) $this->model
+            ->where('type', 'match_chat')
+            ->where('url', 'app/partidos/detalle/' . $matchId)
+            ->set(['message' => 'Se eliminó un mensaje del chat.'])
+            ->update();
+    }
+
     public function findForPlayer(int $notificationId, int $playerId): ?array
     {
         if ($notificationId <= 0 || $playerId <= 0 || ! $this->isAvailable()) {

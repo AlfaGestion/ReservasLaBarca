@@ -20,7 +20,6 @@
         previousUnread: 0,
         conversationsSignature: '',
         drafts: Object.create(null),
-        contexts: [],
     };
 
     const escapeHtml = (value) => String(value ?? '').replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#039;', '"': '&quot;' }[character]));
@@ -48,8 +47,8 @@
     const replyAuthorName = (message) => message?.reply_to_sender_type === 'admin'
         ? 'Administración'
         : `${message?.reply_to_first_name || ''} ${message?.reply_to_last_name || ''}`.trim() || 'Jugador';
-    const getJson = async (url) => {
-        const response = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
+    const getJson = async (url, options = {}) => {
+        const response = await fetch(url, { ...options, headers: { Accept: 'application/json', ...(options.headers || {}) }, credentials: 'same-origin', cache: 'no-store' });
         if (! response.ok) throw new Error('No se pudo actualizar el chat.');
         try { return await response.json(); } catch (error) { throw new Error('No pudimos leer la respuesta del chat.'); }
     };
@@ -88,6 +87,7 @@
                         <div class="player-chat-thread-title"><strong data-chat-thread-title>Chat del partido</strong><small data-chat-thread-subtitle></small></div>
                     </div>
                     <div class="player-chat-pinned-global" data-chat-pinned hidden></div>
+                    <button type="button" class="player-chat-older-button" data-chat-older hidden>Cargar mensajes anteriores</button>
                     <div class="player-chat-thread-messages" data-chat-thread-messages role="log" aria-live="polite" aria-relevant="additions text"></div>
                     <button type="button" class="player-chat-recent-button" data-chat-recent hidden>Ver mensajes recientes</button>
                     <form class="player-chat-composer" data-chat-form>
@@ -114,6 +114,7 @@
     const pinnedBox = root.querySelector('[data-chat-pinned]');
     const threadTitle = root.querySelector('[data-chat-thread-title]');
     const threadSubtitle = root.querySelector('[data-chat-thread-subtitle]');
+    const olderButton = root.querySelector('[data-chat-older]');
     const threadForm = root.querySelector('[data-chat-form]');
     const threadTextarea = root.querySelector('[data-chat-textarea]');
     const threadReply = root.querySelector('[data-chat-reply]');
@@ -161,12 +162,14 @@
         const moderation = canModerate && ! deleted ? `<details class="player-chat-message-menu"><summary aria-label="Acciones del mensaje">•••</summary><div><button type="button" data-chat-action="${pinned ? 'unpin' : 'pin'}" data-message-id="${Number(message.id)}">${pinned ? 'Desfijar mensaje' : 'Fijar mensaje'}</button></div></details>` : '';
         const name = ! own && ! grouped ? `<strong class="player-chat-message-author">${escapeHtml(authorName(message))}${message.sender_type !== 'admin' && organizer ? ' · Organizador' : ''}</strong>` : '';
         const body = deleted ? 'Mensaje eliminado por la administración.' : escapeHtml(message.message || '').replace(/\n/g, '<br>');
-        const className = `${inline ? 'match-chat-message' : 'player-chat-message'}${own ? ' is-own' : ''}${message.sender_type === 'admin' ? ' is-admin' : ''}${grouped ? ' is-grouped' : ''}${deleted ? ' is-deleted' : ''}${pinned ? ' is-pinned' : ''}`;
+        const className = `player-chat-message${own ? ' is-own' : ''}${message.sender_type === 'admin' ? ' is-admin' : ''}${grouped ? ' is-grouped' : ''}${deleted ? ' is-deleted' : ''}${pinned ? ' is-pinned' : ''}`;
         return `<article class="${className}" data-message-id="${Number(message.id)}">${replyMarkup(message)}<div class="player-chat-message-top">${name}${moderation}</div><p class="player-chat-message-body">${body}</p><footer><time datetime="${escapeHtml(message.created_at || '')}">${escapeHtml(timeLabel(message.created_at))}</time><button type="button" class="player-chat-reply-action" data-chat-action="reply" data-message-id="${Number(message.id)}" aria-label="Responder este mensaje">Responder</button></footer></article>`;
     };
-    const renderMessages = (context, messages, pinned, canModerate, forceBottom = false) => {
+    const renderMessages = (context, messages, pinned, canModerate, forceBottom = false, preserveScroll = false) => {
         const box = context.messages;
         const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+        const previousHeight = box.scrollHeight;
+        const previousTop = box.scrollTop;
         let previous = null;
         let lastDay = '';
         const html = [];
@@ -177,12 +180,14 @@
             previous = message;
         });
         box.innerHTML = html.join('') || `<div class="player-chat-empty"><i class="fa-regular fa-comments" aria-hidden="true"></i><strong>Todavía no hay mensajes</strong><span>Escribí el primero para coordinar con el equipo.</span></div>`;
-        if (forceBottom || nearBottom) window.requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+        if (preserveScroll) window.requestAnimationFrame(() => { box.scrollTop = box.scrollHeight - previousHeight + previousTop; });
+        else if (forceBottom || nearBottom) window.requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
         context.messagesData = messages;
         context.pinnedData = pinned;
         context.canModerate = Boolean(canModerate);
         renderPinned(context, pinned, canModerate);
         renderRecentButton(context, nearBottom);
+        if (context.older) context.older.hidden = ! context.hasMore;
     };
     const renderPinned = (context, pinned, canModerate) => {
         const box = context.pinned;
@@ -243,44 +248,101 @@
     };
     const updateThreadHeading = (context, match) => {
         if (! match) return;
-        if (context.mode === 'global') {
-            threadTitle.textContent = `${match.service_name || 'Partido'} · Chat`;
-            threadSubtitle.textContent = `${dateLabel(match.date + ' ' + match.time_from)} · ${String(match.time_from || '').slice(0, 5)} a ${String(match.time_until || '').slice(0, 5)}`;
-        } else {
-            const title = context.section.querySelector('.match-chat-launch span:nth-child(2) strong');
-            const subtitle = context.section.querySelector('.match-chat-launch span:nth-child(2) small');
-            if (title) title.textContent = `${match.service_name || 'Partido'} · Chat del partido`;
-            if (subtitle) subtitle.textContent = `${dateLabel(match.date + ' ' + match.time_from)} · ${String(match.time_from || '').slice(0, 5)} a ${String(match.time_until || '').slice(0, 5)}`;
-        }
+        threadTitle.textContent = `${match.service_name || 'Partido'} · Chat`;
+        threadSubtitle.textContent = `${dateLabel(match.date + ' ' + match.time_from)} · ${String(match.time_from || '').slice(0, 5)} a ${String(match.time_until || '').slice(0, 5)}`;
     };
     const markRead = async (context) => {
-        if (context.reading || ! context.matchId || context.lastReadSignature === context.signature) return;
+        if (context.reading || ! context.matchId || ! context.messagesData.length || document.hidden || (context.mode === 'global' && (! state.panelOpen || threadScreen.hidden))) return;
+        const lastReadMessageId = Number(context.lastVisibleMessageId || context.messagesData[context.messagesData.length - 1]?.id || 0);
+        if (! lastReadMessageId || context.lastReadMessageId >= lastReadMessageId) return;
+        const matchId = Number(context.matchId);
+        const controller = new AbortController();
+        context.readAbortController = controller;
         context.reading = true;
         try {
-            const payload = new FormData(); payload.append(csrfName, csrfToken);
-            const response = await fetch(`${baseUrl}/app/partidos/${context.matchId}/chat/leido`, { method: 'POST', body: payload, headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' });
+            const payload = new FormData(); payload.append(csrfName, csrfToken); payload.append('last_read_message_id', String(lastReadMessageId));
+            const response = await fetch(`${baseUrl}/app/partidos/${matchId}/chat/leido`, { method: 'POST', body: payload, headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin', signal: controller.signal });
             const data = await response.json().catch(() => ({})); updateCsrf(data);
-            if (response.ok) { context.lastReadSignature = context.signature; updateConversationBadge(data.unread || 0); await refreshConversations(true); }
+            if (response.ok && context.matchId === matchId) { context.lastReadMessageId = Math.max(context.lastReadMessageId, lastReadMessageId); updateConversationBadge(data.unread || 0); await refreshConversations(true); }
         } catch (error) { /* La próxima apertura vuelve a marcar la lectura. */ }
+        if (context.readAbortController === controller) context.readAbortController = null;
         context.reading = false;
     };
+    const abortContextRequest = (context) => {
+        context.requestSequence = (context.requestSequence || 0) + 1;
+        context.abortController?.abort();
+        context.readAbortController?.abort();
+        context.abortController = null;
+        context.readAbortController = null;
+        context.loading = false;
+        context.loadingOlder = false;
+    };
+    const mergeMessages = (current, incoming) => {
+        const byId = new Map(current.map((message) => [Number(message.id), message]));
+        incoming.forEach((message) => byId.set(Number(message.id), message));
+        return Array.from(byId.values()).sort((left, right) => Number(left.id) - Number(right.id));
+    };
     const loadThread = async (context, force = false) => {
-        if (! context?.matchId || context.loading || state.threadLoading && context.mode === 'global') return;
+        if (! context?.matchId || context.loading || context.loadingOlder) return;
+        const matchId = Number(context.matchId);
+        const sequence = context.requestSequence || 0;
+        const controller = new AbortController();
+        context.abortController = controller;
         context.loading = true;
         if (context.mode === 'global') state.threadLoading = true;
         try {
-            const data = await getJson(`${baseUrl}/app/partidos/${context.matchId}/chat`);
+            const afterId = ! force && context.loaded && context.messagesData.length ? Number(context.messagesData[context.messagesData.length - 1].id) : 0;
+            const changesSince = afterId && context.serverTime ? `&cambios_desde=${encodeURIComponent(context.serverTime)}` : '';
+            const query = afterId ? `?despues=${afterId}&limite=100${changesSince}` : '?limite=50';
+            const data = await getJson(`${baseUrl}/app/partidos/${matchId}/chat${query}`, { signal: controller.signal });
+            if (context.matchId !== matchId || context.requestSequence !== sequence) return;
             const messages = Array.isArray(data.messages) ? data.messages : [];
-            const signature = messageSignature(messages, data.pinned);
+            const nextMessages = afterId ? mergeMessages(context.messagesData, messages) : messages;
+            const signature = messageSignature(nextMessages, data.pinned);
             updateThreadHeading(context, data.match);
+            context.hasMore = afterId ? context.hasMore : Boolean(data.has_more);
+            if (! afterId) context.beforeId = Number(data.next_before_id || 0);
+            context.loaded = true;
+            context.lastServerMessageId = Number(data.last_message_id || context.lastServerMessageId || 0);
+            context.serverTime = data.server_time || context.serverTime;
             if (force || context.signature !== signature) {
                 context.signature = signature;
-                renderMessages(context, messages, data.pinned || null, data.canModerate, force);
+                context.lastVisibleMessageId = nextMessages.length ? Number(nextMessages[nextMessages.length - 1].id) : 0;
+                renderMessages(context, nextMessages, data.pinned || null, data.canModerate, force);
             }
-            if ((context.mode === 'global' && state.panelOpen) || (context.mode === 'inline' && ! context.content.hidden)) await markRead(context);
+            await markRead(context);
         } catch (error) {
-            showStatus('No pudimos cargar esta conversación. Intentá nuevamente.', 'warning', context);
-        } finally { context.loading = false; if (context.mode === 'global') state.threadLoading = false; }
+            if (error.name !== 'AbortError' && context.matchId === matchId) showStatus('No pudimos cargar esta conversación. Intentá nuevamente.', 'warning', context);
+        } finally {
+            if (context.matchId === matchId && context.requestSequence === sequence) { context.loading = false; context.abortController = null; }
+            if (context.mode === 'global') state.threadLoading = false;
+        }
+    };
+    const loadOlder = async (context) => {
+        if (! context?.matchId || context.loading || context.loadingOlder || ! context.hasMore || ! context.beforeId) return;
+        const matchId = Number(context.matchId);
+        const sequence = context.requestSequence || 0;
+        const controller = new AbortController();
+        context.abortController = controller;
+        context.loadingOlder = true;
+        olderButton.disabled = true;
+        try {
+            const data = await getJson(`${baseUrl}/app/partidos/${matchId}/chat?antes=${Number(context.beforeId)}&limite=50`, { signal: controller.signal });
+            if (context.matchId !== matchId || context.requestSequence !== sequence) return;
+            const messages = Array.isArray(data.messages) ? data.messages : [];
+            const merged = mergeMessages(messages, context.messagesData);
+            context.beforeId = Number(data.next_before_id || context.beforeId);
+            context.hasMore = Boolean(data.has_more);
+            context.serverTime = data.server_time || context.serverTime;
+            context.signature = messageSignature(merged, data.pinned || context.pinnedData);
+            context.lastVisibleMessageId = merged.length ? Number(merged[merged.length - 1].id) : 0;
+            renderMessages(context, merged, data.pinned || context.pinnedData, data.canModerate ?? context.canModerate, false, true);
+        } catch (error) {
+            if (error.name !== 'AbortError' && context.matchId === matchId) showStatus('No pudimos cargar mensajes anteriores.', 'warning', context);
+        } finally {
+            if (context.matchId === matchId && context.requestSequence === sequence) context.abortController = null;
+            context.loadingOlder = false; olderButton.disabled = false;
+        }
     };
     const ensureContextEmoji = (context) => {
         const picker = context.form?.querySelector('[data-chat-emoji-picker]');
@@ -311,17 +373,21 @@
     const sendMessage = async (context) => {
         const text = context.textarea.value.trim();
         if (! text || context.sending) return;
+        const matchId = Number(context.matchId);
+        const replyToMessageId = Number(context.reply?.id || 0);
         context.sending = true; updateSendState(context);
         const payload = new FormData(); payload.append(csrfName, csrfToken); payload.append('message', text);
-        if (context.reply?.id) payload.append('reply_to_message_id', context.reply.id);
+        if (replyToMessageId) payload.append('reply_to_message_id', replyToMessageId);
         try {
-            const response = await fetch(`${baseUrl}/app/partidos/${context.matchId}/chat`, { method: 'POST', body: payload, headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' });
+            const response = await fetch(`${baseUrl}/app/partidos/${matchId}/chat`, { method: 'POST', body: payload, headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' });
             const data = await response.json().catch(() => ({})); updateCsrf(data);
             if (! response.ok || ! data.ok) throw new Error(data.message || 'No pudimos enviar el mensaje.');
-            context.textarea.value = ''; state.drafts[context.matchId] = ''; context.reply = null; updateReplyPreview(context); autoGrow(context.textarea);
-            await loadThread(context, true);
-            if (context.messages) context.messages.scrollTop = context.messages.scrollHeight;
-        } catch (error) { const message = error?.message?.startsWith('No pudimos') ? error.message : 'No pudimos enviar el mensaje. El texto quedó guardado.'; showStatus(message, 'danger', context); state.drafts[context.matchId] = text; }
+            if (context.matchId === matchId) {
+                context.textarea.value = ''; state.drafts[matchId] = ''; context.reply = null; updateReplyPreview(context); autoGrow(context.textarea);
+                await loadThread(context, true);
+                if (context.messages) context.messages.scrollTop = context.messages.scrollHeight;
+            }
+        } catch (error) { const message = error?.message?.startsWith('No pudimos') ? error.message : 'No pudimos enviar el mensaje. El texto quedó guardado.'; showStatus(message, 'danger', context); state.drafts[matchId] = text; }
         context.sending = false; updateSendState(context);
     };
     const postModeration = async (context, action, messageId) => {
@@ -357,6 +423,7 @@
             if (event.target.closest('[data-chat-cancel-reply]')) { context.reply = null; updateReplyPreview(context); return; }
         });
         context.messages.addEventListener('scroll', () => { renderRecentButton(context, context.messages.scrollHeight - context.messages.scrollTop - context.messages.clientHeight < 90); });
+        context.older?.addEventListener('click', () => loadOlder(context));
         context.messages.addEventListener('click', (event) => {
             const go = event.target.closest('[data-chat-go-message]');
             if (go) { scrollToMessage(context, go.dataset.chatGoMessage); return; }
@@ -377,7 +444,7 @@
     };
     const makeGlobalContext = (matchId) => ({
         mode: 'global', matchId, inline: false, messages: threadMessages, pinned: pinnedBox, form: threadForm, textarea: threadTextarea, send: root.querySelector('[data-chat-send]'),
-        replyBox: threadReply, recent: recentButton, status: statusBox, messagesData: [], pinnedData: null, canModerate: false, signature: '', sending: false, reading: false,
+        replyBox: threadReply, recent: recentButton, older: olderButton, status: statusBox, messagesData: [], pinnedData: null, canModerate: false, signature: '', sending: false, reading: false, loaded: false, hasMore: false, beforeId: 0, serverTime: '', lastReadMessageId: 0, lastVisibleMessageId: 0, requestSequence: 0, abortController: null, readAbortController: null,
     });
     const selectConversation = async (matchId) => {
         const conversation = state.conversations.find((item) => Number(item.match_id) === Number(matchId));
@@ -385,35 +452,10 @@
         state.selectedMatchId = Number(matchId); state.selectedConversation = conversation;
         const context = state.globalContext || makeGlobalContext(state.selectedMatchId);
         if (! state.globalContext) { state.globalContext = context; bindContextEvents(context); }
-        context.matchId = state.selectedMatchId; context.signature = ''; context.lastReadSignature = ''; context.messagesData = []; context.reply = null; context.textarea.value = state.drafts[context.matchId] || ''; autoGrow(context.textarea); updateSendState(context); updateReplyPreview(context);
+        abortContextRequest(context);
+        context.matchId = state.selectedMatchId; context.signature = ''; context.loaded = false; context.hasMore = false; context.beforeId = 0; context.serverTime = ''; context.lastReadMessageId = 0; context.lastVisibleMessageId = 0; context.messagesData = []; context.pinnedData = null; context.reply = null; context.textarea.value = state.drafts[context.matchId] || ''; autoGrow(context.textarea); updateSendState(context); updateReplyPreview(context); if (context.older) context.older.hidden = true;
         setGlobalView('thread'); await loadThread(context, true); context.messages.scrollTop = context.messages.scrollHeight;
     };
-    const bindInlineChats = () => {
-        document.querySelectorAll('.match-chat-section').forEach((section) => {
-            const form = section.querySelector('.match-chat-form');
-            const messages = section.querySelector('.match-chat-messages');
-            const pinned = section.querySelector('.match-chat-pinned');
-            const content = section.querySelector('.match-chat-content');
-            const launchButton = section.querySelector('.match-chat-launch');
-            if (! form || ! messages || ! content || form.dataset.chatBound) return;
-            form.dataset.chatBound = 'true';
-            const matchId = Number((form.action.match(/partidos\/(\d+)\/chat/) || [])[1] || 0);
-            if (! matchId) return;
-            let status = section.querySelector('[data-inline-chat-status]');
-            if (! status) { status = document.createElement('div'); status.dataset.inlineChatStatus = 'true'; status.className = 'player-chat-status'; status.hidden = true; content.prepend(status); }
-            const context = { mode: 'inline', inline: true, section, content, matchId, messages, pinned, form, textarea: form.querySelector('textarea'), send: form.querySelector('[type="submit"]'), replyBox: null, recent: null, status, messagesData: [], pinnedData: null, canModerate: false, signature: '', sending: false, reading: false };
-            const replyBox = document.createElement('div'); replyBox.className = 'player-chat-reply-preview'; replyBox.dataset.chatReply = 'true'; replyBox.hidden = true; form.prepend(replyBox); context.replyBox = replyBox;
-            const recent = document.createElement('button'); recent.type = 'button'; recent.className = 'player-chat-recent-button'; recent.textContent = 'Ver mensajes recientes'; recent.hidden = true; messages.parentElement.insertBefore(recent, messages.nextSibling); context.recent = recent;
-            state.contexts.push(context); bindContextEvents(context);
-            launchButton?.addEventListener('click', async () => {
-                const open = ! content.hidden;
-                content.hidden = open; launchButton.setAttribute('aria-expanded', open ? 'false' : 'true'); launchButton.classList.toggle('is-open', ! open); section.classList.toggle('is-open', ! open);
-                if (! open) { await loadThread(context, true); context.messages.scrollTop = context.messages.scrollHeight; context.textarea.focus(); }
-            });
-            loadThread(context, false);
-        });
-    };
-
     launch.addEventListener('click', async () => {
         if (! panel.hidden) { closePanel(); return; }
         panel.hidden = false; state.panelOpen = true; page.classList.add('player-chat-open'); launch.setAttribute('aria-expanded', 'true');
@@ -429,16 +471,17 @@
         handleNotification(notification) {
             if (notification?.type === 'match_chat') { refreshConversations(false); launch.classList.add('is-attention'); window.setTimeout(() => launch.classList.remove('is-attention'), 900); }
         },
-        async open(matchId) { state.selectedMatchId = Number(matchId); panel.hidden = false; state.panelOpen = true; page.classList.add('player-chat-open'); await refreshConversations(true); await selectConversation(Number(matchId)); },
+        async open(matchId) { state.selectedMatchId = Number(matchId); panel.hidden = false; state.panelOpen = true; page.classList.add('player-chat-open'); launch.setAttribute('aria-expanded', 'true'); await refreshConversations(true); await selectConversation(Number(matchId)); },
         refresh: refreshConversations,
     };
+    document.querySelectorAll('[data-open-global-chat]').forEach((button) => {
+        button.addEventListener('click', () => window.LaBarcaChat.open(Number(button.dataset.matchId || 0)));
+    });
     window.setInterval(() => {
         if (document.hidden) return;
         refreshConversations(true);
         if (state.panelOpen && state.globalContext) loadThread(state.globalContext, false);
-        state.contexts.filter((context) => context.content && ! context.content.hidden).forEach((context) => loadThread(context, false));
     }, 7000);
     document.addEventListener('visibilitychange', () => { if (! document.hidden) { refreshConversations(true); if (state.globalContext && state.panelOpen) loadThread(state.globalContext, true); } });
-    bindInlineChats();
     refreshConversations(true);
 }());

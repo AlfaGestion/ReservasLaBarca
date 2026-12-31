@@ -51,7 +51,9 @@ class PlayerMatches extends BaseController
         $match = $this->match($matchId);
         $reputation = new \App\Libraries\PlayerReputationService();
         $chat = new \App\Libraries\PlayerMatchChatService();
-        return $this->page('match_detail', ['match' => $match, 'participants' => $this->participants($matchId), 'request' => $this->requestFor($matchId), 'participant' => $this->participant($matchId, (int) $this->player()['id']), 'pendingRequests' => $this->pendingForMatch($matchId), 'chatMessages' => $chat->messages($matchId), 'chatPinned' => $chat->pinnedMessage($matchId), 'settings' => $this->settings(), 'reputation' => $reputation->profile((int) $this->player()['id']), 'cancellationPreview' => $reputation->settings()['enabled'] ? $reputation->cancellationPoints($matchId) : null, 'autoManagement' => (new \App\Libraries\PlayerMatchAutoManagementService())->snapshot($matchId)]);
+        $playerId = (int) $this->player()['id'];
+        $canChat = $chat->canPlayerAccess($matchId, $playerId);
+        return $this->page('match_detail', ['match' => $match, 'participants' => $this->participants($matchId), 'request' => $this->requestFor($matchId), 'participant' => $this->participant($matchId, $playerId), 'pendingRequests' => $this->pendingForMatch($matchId), 'canChat' => $canChat, 'settings' => $this->settings(), 'reputation' => $reputation->profile($playerId), 'cancellationPreview' => $reputation->settings()['enabled'] ? $reputation->cancellationPoints($matchId) : null, 'autoManagement' => (new \App\Libraries\PlayerMatchAutoManagementService())->snapshot($matchId)]);
     }
 
     public function chat(int $matchId)
@@ -60,12 +62,13 @@ class PlayerMatches extends BaseController
         $chat = new \App\Libraries\PlayerMatchChatService();
         if (! $chat->canPlayerAccess($matchId, $playerId)) return $this->response->setStatusCode(403)->setJSON(['error' => true, 'message' => 'No tenés acceso a este chat.']);
         $match = $this->match($matchId);
-        $messages = $chat->messages($matchId);
+        $page = $chat->messagePage($matchId, (int) $this->request->getGet('antes'), (int) $this->request->getGet('despues'), (int) ($this->request->getGet('limite') ?: 50), trim((string) $this->request->getGet('cambios_desde')));
+        $messages = $page['messages'];
         if ($match) foreach ($messages as &$chatMessage) $chatMessage['organizer_player_id'] = (int) ($match['organizer_player_id'] ?? 0);
         unset($chatMessage);
         $conversations = $chat->conversations($playerId);
         $unread = array_sum(array_map(static fn ($conversation) => (int) ($conversation['unread_count'] ?? 0), $conversations));
-        return $this->response->setJSON(['messages' => $messages, 'pinned' => $chat->pinnedMessage($matchId), 'canModerate' => $chat->canPlayerModerate($matchId, $playerId), 'unread' => $unread, 'match' => $match ? ['service_name' => $match['service_name'], 'field_name' => $match['field_name'], 'organizer_player_id' => (int) ($match['organizer_player_id'] ?? 0), 'date' => $match['date'], 'time_from' => $match['time_from'], 'time_until' => $match['time_until']] : null]);
+        return $this->response->setJSON(['messages' => $messages, 'has_more' => (bool) $page['has_more'], 'next_before_id' => (int) $page['next_before_id'], 'last_message_id' => (int) $page['last_message_id'], 'server_time' => date('Y-m-d H:i:s'), 'pinned' => $chat->pinnedMessage($matchId), 'canModerate' => $chat->canPlayerModerate($matchId, $playerId), 'unread' => $unread, 'match' => $match ? ['service_name' => $match['service_name'], 'field_name' => $match['field_name'], 'organizer_player_id' => (int) ($match['organizer_player_id'] ?? 0), 'date' => $match['date'], 'time_from' => $match['time_from'], 'time_until' => $match['time_until']] : null]);
     }
 
     public function chatConversations()
@@ -79,7 +82,8 @@ class PlayerMatches extends BaseController
     public function markChatRead(int $matchId)
     {
         $playerId = (int) $this->player()['id'];
-        $result = (new \App\Libraries\PlayerMatchChatService())->markRead($matchId, $playerId);
+        $lastReadMessageId = (int) $this->request->getPost('last_read_message_id');
+        $result = (new \App\Libraries\PlayerMatchChatService())->markRead($matchId, $playerId, $lastReadMessageId);
         return $this->response->setStatusCode($result['ok'] ? 200 : 403)->setJSON(array_merge($result, ['csrfToken' => csrf_hash()]));
     }
 
@@ -88,7 +92,12 @@ class PlayerMatches extends BaseController
         $playerId = (int) $this->player()['id'];
         $message = trim((string) $this->request->getPost('message'));
         $replyTo = (int) $this->request->getPost('reply_to_message_id');
-        $sent = (new \App\Libraries\PlayerMatchChatService())->sendPlayerMessage($matchId, $playerId, $message, $replyTo > 0 ? $replyTo : null);
+        $chat = new \App\Libraries\PlayerMatchChatService();
+        if (! $chat->canPlayerAccess($matchId, $playerId)) {
+            if (strtolower((string) $this->request->getHeaderLine('X-Requested-With')) === 'xmlhttprequest') return $this->response->setStatusCode(403)->setJSON(['ok' => false, 'message' => 'No tenés acceso a este chat.', 'csrfToken' => csrf_hash()]);
+            return redirect()->to(base_url('app/partidos'))->with('player_msg', ['type' => 'error', 'body' => 'No tenés acceso a este chat.']);
+        }
+        $sent = $chat->sendPlayerMessage($matchId, $playerId, $message, $replyTo > 0 ? $replyTo : null);
         if (strtolower((string) $this->request->getHeaderLine('X-Requested-With')) === 'xmlhttprequest') return $this->response->setJSON(['ok' => $sent, 'message' => $sent ? 'Mensaje enviado.' : 'No pudimos enviar el mensaje.', 'csrfToken' => csrf_hash()]);
         return redirect()->to(base_url('app/partidos/detalle/' . $matchId))->with('player_msg', ['type' => $sent ? 'success' : 'error', 'body' => $sent ? 'Mensaje enviado.' : 'No pudimos enviar el mensaje. Revisá que pertenezcas al partido y que el texto no supere los 1.000 caracteres.']);
     }
