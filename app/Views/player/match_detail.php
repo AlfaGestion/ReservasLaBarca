@@ -115,11 +115,12 @@ document.addEventListener('DOMContentLoaded', function () {
     </article>
 </section>
 <script>
-const matchChatForm = document.querySelector('.match-chat-form');
-const matchChatSection = document.querySelector('.match-chat-section');
-const matchChatLaunch = document.querySelector('.match-chat-launch');
-const matchChatContent = document.querySelector('.match-chat-content');
-const matchChatMessages = document.querySelector('.match-chat-messages');
+// El chat se inicializa desde player-chat.js para compartir la misma experiencia global.
+const matchChatForm = null;
+const matchChatSection = null;
+const matchChatLaunch = null;
+const matchChatContent = null;
+const matchChatMessages = null;
 if (matchChatLaunch && matchChatContent) {
     const launchTitle = matchChatLaunch.querySelector('span:nth-child(2) strong');
     const launchSubtitle = matchChatLaunch.querySelector('span:nth-child(2) small');
@@ -173,7 +174,7 @@ if (matchChatForm) {
                 box.scrollTop = box.scrollHeight;
             }
         } catch (error) {
-            window.alert(error.message || 'No se pudo enviar el mensaje.');
+            console.error('No se pudo enviar el mensaje.', error);
         } finally {
             button.disabled = false;
         }
@@ -187,9 +188,9 @@ if (matchChatForm) {
 </script>
 <script>
 (function () {
-    const box = document.querySelector('.match-chat-messages');
-    const pinnedBox = document.getElementById('match-chat-pinned');
-    const form = document.querySelector('.match-chat-form');
+    const box = null;
+    const pinnedBox = null;
+    const form = null;
     if (!box || !form || !pinnedBox) return;
     const matchId = <?= (int) $match['id'] ?>;
     const currentPlayerId = <?= (int) ($player['id'] ?? 0) ?>;

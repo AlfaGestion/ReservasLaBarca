@@ -865,8 +865,9 @@ class PlayerPortalAdmin extends BaseController
     {
         if ($redirect = $this->guardSuperadmin()) return $redirect;
         $message = trim((string) $this->request->getPost('message'));
+        $replyTo = (int) $this->request->getPost('reply_to_message_id');
         $adminId = (int) ($this->adminId() ?? 0);
-        $sent = (new \App\Libraries\PlayerMatchChatService())->sendAdminMessage($matchId, $adminId, $message);
+        $sent = (new \App\Libraries\PlayerMatchChatService())->sendAdminMessage($matchId, $adminId, $message, true, $replyTo > 0 ? $replyTo : null);
         if (strtolower((string) $this->request->getHeaderLine('X-Requested-With')) === 'xmlhttprequest') return $this->response->setJSON(['ok' => $sent, 'message' => $sent ? 'Mensaje enviado al partido.' : 'No pudimos enviar el mensaje.', 'csrfToken' => csrf_hash()]);
         return redirect()->to(base_url('admin/portal/partidos/' . $matchId . '/chat'))->with('msg', ['type' => $sent ? 'success' : 'danger', 'body' => $sent ? 'Mensaje enviado al partido.' : 'No pudimos enviar el mensaje.']);
     }

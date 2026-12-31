@@ -1,0 +1,444 @@
+(function () {
+    const page = document.body;
+    const root = document.querySelector('[data-player-chat-root]');
+    if (!page || !root || page.dataset.playerNotifications !== 'true') return;
+
+    const baseUrl = page.dataset.playerBaseUrl || window.location.origin;
+    const csrfName = page.dataset.csrfName || 'csrf_token';
+    let csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+    const playerId = Number(page.dataset.playerId || 0);
+    const emojiList = ['😀', '😂', '😍', '🥰', '😎', '🙌', '👏', '👍', '💪', '🔥', '⚽', '🎾', '🏓', '🏆', '✅', '🙏', '😉', '😅', '🤝', '💚'];
+    const useNativeEmoji = /iPhone|iPad|Macintosh/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const state = {
+        conversations: [],
+        selectedMatchId: 0,
+        selectedConversation: null,
+        panelOpen: false,
+        lastView: 'conversations',
+        conversationsLoading: false,
+        threadLoading: false,
+        previousUnread: 0,
+        conversationsSignature: '',
+        drafts: Object.create(null),
+        contexts: [],
+    };
+
+    const escapeHtml = (value) => String(value ?? '').replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#039;', '"': '&quot;' }[character]));
+    const emojiAssetCode = (emoji) => Array.from(emoji).map((character) => character.codePointAt(0).toString(16)).join('-');
+    const dateObject = (value) => {
+        const date = new Date(String(value || '').replace(' ', 'T'));
+        return Number.isNaN(date.getTime()) ? null : date;
+    };
+    const timeLabel = (value) => { const date = dateObject(value); return date ? date.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }) : ''; };
+    const dateLabel = (value) => { const date = dateObject(value); return date ? date.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : ''; };
+    const dayLabel = (value) => {
+        const date = dateObject(value);
+        if (! date) return '';
+        const today = new Date();
+        const yesterday = new Date(today);
+        yesterday.setDate(today.getDate() - 1);
+        const key = date.toLocaleDateString('en-CA');
+        if (key === today.toLocaleDateString('en-CA')) return 'Hoy';
+        if (key === yesterday.toLocaleDateString('en-CA')) return 'Ayer';
+        return date.toLocaleDateString('es-AR', { day: 'numeric', month: 'long', year: 'numeric' });
+    };
+    const authorName = (message) => message?.sender_type === 'admin'
+        ? 'Administración'
+        : `${message?.sender_first_name || ''} ${message?.sender_last_name || ''}`.trim() || 'Jugador';
+    const replyAuthorName = (message) => message?.reply_to_sender_type === 'admin'
+        ? 'Administración'
+        : `${message?.reply_to_first_name || ''} ${message?.reply_to_last_name || ''}`.trim() || 'Jugador';
+    const getJson = async (url) => {
+        const response = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
+        if (! response.ok) throw new Error('No se pudo actualizar el chat.');
+        try { return await response.json(); } catch (error) { throw new Error('No pudimos leer la respuesta del chat.'); }
+    };
+    const updateCsrf = (data) => {
+        if (! data?.csrfToken) return;
+        csrfToken = data.csrfToken;
+        document.querySelector('meta[name="csrf-token"]')?.setAttribute('content', csrfToken);
+        document.querySelectorAll(`[name="${csrfName}"]`).forEach((field) => { field.value = csrfToken; });
+    };
+    const syncViewport = () => {
+        const height = window.visualViewport?.height || window.innerHeight;
+        root.style.setProperty('--player-chat-viewport-height', `${height}px`);
+    };
+    syncViewport();
+    window.visualViewport?.addEventListener('resize', syncViewport);
+    window.addEventListener('resize', syncViewport);
+
+    root.innerHTML = `
+        <button type="button" class="player-chat-launch" data-chat-launch aria-label="Abrir chats" aria-controls="player-chat-panel" aria-expanded="false">
+            <i class="fa-regular fa-comments" aria-hidden="true"></i><span class="player-chat-launch-badge" data-chat-unread hidden>0</span>
+        </button>
+        <section class="player-chat-panel" id="player-chat-panel" data-chat-panel role="dialog" aria-modal="true" aria-label="Chats de partidos" hidden>
+            <header class="player-chat-panel-header">
+                <div><span class="player-chat-eyebrow">MENSAJES</span><h2 data-chat-panel-title>Chats</h2></div>
+                <button type="button" class="player-chat-icon-button" data-chat-close aria-label="Minimizar chats" title="Minimizar chats"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            </header>
+            <div class="player-chat-status" data-chat-status role="status" aria-live="polite" hidden></div>
+            <div class="player-chat-panel-body">
+                <div class="player-chat-screen" data-chat-conversations-screen>
+                    <div class="player-chat-screen-heading"><strong>Conversaciones</strong><span data-chat-conversation-count></span></div>
+                    <div class="player-chat-conversations" data-chat-conversations aria-live="polite"></div>
+                </div>
+                <div class="player-chat-screen" data-chat-thread-screen hidden>
+                    <div class="player-chat-thread-header">
+                        <button type="button" class="player-chat-icon-button" data-chat-back aria-label="Volver a conversaciones"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button>
+                        <div class="player-chat-thread-title"><strong data-chat-thread-title>Chat del partido</strong><small data-chat-thread-subtitle></small></div>
+                    </div>
+                    <div class="player-chat-pinned-global" data-chat-pinned hidden></div>
+                    <div class="player-chat-thread-messages" data-chat-thread-messages role="log" aria-live="polite" aria-relevant="additions text"></div>
+                    <button type="button" class="player-chat-recent-button" data-chat-recent hidden>Ver mensajes recientes</button>
+                    <form class="player-chat-composer" data-chat-form>
+                        <div class="player-chat-reply-preview" data-chat-reply hidden></div>
+                        <div class="player-chat-composer-row">
+                            <textarea rows="1" maxlength="1000" data-chat-textarea placeholder="Escribí un mensaje..." aria-label="Mensaje"></textarea>
+                            <div class="chat-emoji-picker-wrap" data-chat-emoji-wrap><button class="chat-emoji-toggle" type="button" data-chat-emoji-toggle aria-label="Elegir emoji" title="Elegir emoji"><i class="fa-regular fa-face-smile" aria-hidden="true"></i></button><div class="chat-emoji-picker" data-chat-emoji-picker hidden></div></div>
+                            <button class="chat-send-button" type="submit" data-chat-send aria-label="Enviar mensaje" title="Enviar mensaje" disabled><i class="fa-solid fa-paper-plane" aria-hidden="true"></i></button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </section>
+        <div class="player-chat-confirm" data-chat-confirm hidden role="dialog" aria-modal="true" aria-labelledby="player-chat-confirm-title">
+            <div class="player-chat-confirm-card"><h3 id="player-chat-confirm-title"></h3><p data-chat-confirm-text></p><div><button type="button" class="button button-ghost button-small" data-chat-confirm-cancel>Cancelar</button><button type="button" class="button button-primary button-small" data-chat-confirm-ok>Confirmar</button></div></div>
+        </div>`;
+
+    const launch = root.querySelector('[data-chat-launch]');
+    const panel = root.querySelector('[data-chat-panel]');
+    const conversationsScreen = root.querySelector('[data-chat-conversations-screen]');
+    const threadScreen = root.querySelector('[data-chat-thread-screen]');
+    const conversationsBox = root.querySelector('[data-chat-conversations]');
+    const threadMessages = root.querySelector('[data-chat-thread-messages]');
+    const pinnedBox = root.querySelector('[data-chat-pinned]');
+    const threadTitle = root.querySelector('[data-chat-thread-title]');
+    const threadSubtitle = root.querySelector('[data-chat-thread-subtitle]');
+    const threadForm = root.querySelector('[data-chat-form]');
+    const threadTextarea = root.querySelector('[data-chat-textarea]');
+    const threadReply = root.querySelector('[data-chat-reply]');
+    const recentButton = root.querySelector('[data-chat-recent]');
+    const statusBox = root.querySelector('[data-chat-status]');
+    const unreadBadge = root.querySelector('[data-chat-unread]');
+    const confirmBox = root.querySelector('[data-chat-confirm]');
+
+    const showStatus = (message, type = 'warning', context = null) => {
+        const box = context?.status || statusBox;
+        if (! box) return;
+        box.textContent = message || '';
+        box.className = `player-chat-status is-${type}`;
+        box.hidden = ! message;
+        if (message) window.setTimeout(() => { box.hidden = true; }, 4500);
+    };
+    const askConfirmation = (title, text) => new Promise((resolve) => {
+        const titleBox = confirmBox.querySelector('#player-chat-confirm-title');
+        const textBox = confirmBox.querySelector('[data-chat-confirm-text]');
+        const ok = confirmBox.querySelector('[data-chat-confirm-ok]');
+        const cancel = confirmBox.querySelector('[data-chat-confirm-cancel]');
+        titleBox.textContent = title;
+        textBox.textContent = text;
+        confirmBox.hidden = false;
+        const finish = (value) => { confirmBox.hidden = true; ok.removeEventListener('click', accept); cancel.removeEventListener('click', reject); resolve(value); };
+        const accept = () => finish(true);
+        const reject = () => finish(false);
+        ok.addEventListener('click', accept);
+        cancel.addEventListener('click', reject);
+        ok.focus();
+    });
+    const sameAuthor = (left, right) => left && right && left.sender_type === right.sender_type && Number(left.sender_player_id || 0) === Number(right.sender_player_id || 0);
+    const messageSignature = (messages, pinned) => `${messages.map((message) => `${message.id}:${message.deleted_at || ''}:${message.reply_to_message_id || ''}`).join('|')}|p:${pinned?.id || 0}`;
+    const replyMarkup = (message) => {
+        if (! message?.reply_to_message_id) return '';
+        const preview = message.reply_to_deleted_at ? 'Mensaje eliminado por la administración.' : (message.reply_to_message || '');
+        return `<button type="button" class="player-chat-quoted" data-chat-go-message="${Number(message.reply_to_message_id)}"><strong>${escapeHtml(replyAuthorName(message))}</strong><span>${escapeHtml(preview).slice(0, 140)}</span></button>`;
+    };
+    const messageMarkup = (message, previous, canModerate, inline = false) => {
+        const own = Number(message.sender_player_id || 0) === playerId && message.sender_type !== 'admin';
+        const organizer = Number(message.sender_player_id || 0) === Number(message.organizer_player_id || 0);
+        const grouped = sameAuthor(message, previous) && dateObject(message.created_at) && dateObject(previous?.created_at) && (dateObject(message.created_at) - dateObject(previous.created_at)) < 300000;
+        const deleted = Boolean(message.deleted_at);
+        const pinned = Boolean(message.pinned_at);
+        const moderation = canModerate && ! deleted ? `<details class="player-chat-message-menu"><summary aria-label="Acciones del mensaje">•••</summary><div><button type="button" data-chat-action="${pinned ? 'unpin' : 'pin'}" data-message-id="${Number(message.id)}">${pinned ? 'Desfijar mensaje' : 'Fijar mensaje'}</button></div></details>` : '';
+        const name = ! own && ! grouped ? `<strong class="player-chat-message-author">${escapeHtml(authorName(message))}${message.sender_type !== 'admin' && organizer ? ' · Organizador' : ''}</strong>` : '';
+        const body = deleted ? 'Mensaje eliminado por la administración.' : escapeHtml(message.message || '').replace(/\n/g, '<br>');
+        const className = `${inline ? 'match-chat-message' : 'player-chat-message'}${own ? ' is-own' : ''}${message.sender_type === 'admin' ? ' is-admin' : ''}${grouped ? ' is-grouped' : ''}${deleted ? ' is-deleted' : ''}${pinned ? ' is-pinned' : ''}`;
+        return `<article class="${className}" data-message-id="${Number(message.id)}">${replyMarkup(message)}<div class="player-chat-message-top">${name}${moderation}</div><p class="player-chat-message-body">${body}</p><footer><time datetime="${escapeHtml(message.created_at || '')}">${escapeHtml(timeLabel(message.created_at))}</time><button type="button" class="player-chat-reply-action" data-chat-action="reply" data-message-id="${Number(message.id)}" aria-label="Responder este mensaje">Responder</button></footer></article>`;
+    };
+    const renderMessages = (context, messages, pinned, canModerate, forceBottom = false) => {
+        const box = context.messages;
+        const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+        let previous = null;
+        let lastDay = '';
+        const html = [];
+        messages.forEach((message) => {
+            const currentDay = dayLabel(message.created_at);
+            if (currentDay && currentDay !== lastDay) { html.push(`<div class="player-chat-date-separator"><span>${escapeHtml(currentDay)}</span></div>`); lastDay = currentDay; }
+            html.push(messageMarkup(message, previous, canModerate, context.inline));
+            previous = message;
+        });
+        box.innerHTML = html.join('') || `<div class="player-chat-empty"><i class="fa-regular fa-comments" aria-hidden="true"></i><strong>Todavía no hay mensajes</strong><span>Escribí el primero para coordinar con el equipo.</span></div>`;
+        if (forceBottom || nearBottom) window.requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+        context.messagesData = messages;
+        context.pinnedData = pinned;
+        context.canModerate = Boolean(canModerate);
+        renderPinned(context, pinned, canModerate);
+        renderRecentButton(context, nearBottom);
+    };
+    const renderPinned = (context, pinned, canModerate) => {
+        const box = context.pinned;
+        if (! box) return;
+        if (! pinned || pinned.deleted_at) { box.hidden = true; box.innerHTML = ''; return; }
+        box.hidden = false;
+        box.innerHTML = `<span class="player-chat-pinned-icon" aria-hidden="true"><i class="fa-solid fa-thumbtack"></i></span><span class="player-chat-pinned-copy"><strong>Mensaje fijado · ${escapeHtml(authorName(pinned))}</strong><span>${escapeHtml(pinned.message || '')}</span></span><button type="button" data-chat-go-message="${Number(pinned.id)}">Ver mensaje</button>${canModerate ? `<button type="button" data-chat-action="unpin" data-message-id="${Number(pinned.id)}" aria-label="Desfijar mensaje">Desfijar</button>` : ''}`;
+    };
+    const renderRecentButton = (context, nearBottom) => {
+        if (! context.recent) return;
+        context.recent.hidden = nearBottom || ! context.messagesData?.length;
+    };
+    const updateConversationBadge = (total, animate = false) => {
+        const count = Math.max(0, Number(total) || 0);
+        unreadBadge.hidden = count === 0;
+        unreadBadge.textContent = count > 99 ? '99+' : String(count);
+        launch.classList.toggle('has-unread', count > 0);
+        if (animate) { launch.classList.remove('is-attention'); void launch.offsetWidth; launch.classList.add('is-attention'); }
+        state.previousUnread = count;
+    };
+    const conversationMarkup = (conversation) => {
+        const sport = conversation.service_name || 'Partido';
+        const date = conversation.date ? dateLabel(conversation.date + ' ' + (conversation.time_from || '')) : '';
+        const unread = Number(conversation.unread_count || 0);
+        const last = conversation.last_message || 'Todavía no hay mensajes.';
+        const sender = conversation.last_sender_name ? `${conversation.last_sender_name}: ` : '';
+        const lastTime = conversation.last_message_at ? timeLabel(conversation.last_message_at) : '';
+        return `<button type="button" class="player-chat-conversation${Number(conversation.match_id) === state.selectedMatchId ? ' is-selected' : ''}" data-chat-conversation="${Number(conversation.match_id)}"><span class="player-chat-conversation-avatar" aria-hidden="true">${escapeHtml(sport.slice(0, 1).toUpperCase())}</span><span class="player-chat-conversation-copy"><strong>${escapeHtml(sport)} · ${escapeHtml(conversation.field_name || '')}</strong><small>${escapeHtml(date)} · ${escapeHtml(String(conversation.time_from || '').slice(0, 5))} a ${escapeHtml(String(conversation.time_until || '').slice(0, 5))}${lastTime ? ` · Último ${escapeHtml(lastTime)}` : ''}</small><span>${escapeHtml(sender + last)}</span></span>${conversation.has_pinned ? '<i class="fa-solid fa-thumbtack player-chat-conversation-pin" aria-label="Tiene un mensaje fijado"></i>' : ''}${unread ? `<b class="player-chat-conversation-unread">${unread > 99 ? '99+' : unread}</b>` : ''}</button>`;
+    };
+    const renderConversations = () => {
+        root.querySelector('[data-chat-conversation-count]').textContent = state.conversations.length ? `${state.conversations.length} partido${state.conversations.length === 1 ? '' : 's'}` : '';
+        conversationsBox.innerHTML = state.conversations.map(conversationMarkup).join('') || '<div class="player-chat-empty"><i class="fa-regular fa-comments" aria-hidden="true"></i><strong>No tenés conversaciones</strong><span>Cuando participes de un partido, el chat va a aparecer acá.</span></div>';
+    };
+    const refreshConversations = async (silent = false) => {
+        if (state.conversationsLoading) return;
+        state.conversationsLoading = true;
+        try {
+            const data = await getJson(`${baseUrl}/app/partidos/chat/conversaciones`);
+            const previous = state.previousUnread;
+            const nextConversations = Array.isArray(data.conversations) ? data.conversations : [];
+            const nextSignature = JSON.stringify(nextConversations.map((conversation) => [conversation.match_id, conversation.last_message_id, conversation.last_message_at, conversation.unread_count, conversation.has_pinned]));
+            const conversationsChanged = state.conversationsSignature !== nextSignature;
+            state.conversations = nextConversations;
+            state.conversationsSignature = nextSignature;
+            updateConversationBadge(data.unread || 0, ! silent && Number(data.unread || 0) > previous);
+            if (conversationsChanged) renderConversations();
+            state.selectedConversation = state.conversations.find((conversation) => Number(conversation.match_id) === state.selectedMatchId) || state.selectedConversation;
+        } catch (error) {
+            if (! silent) showStatus('No pudimos actualizar tus conversaciones. Revisá tu conexión.');
+        } finally { state.conversationsLoading = false; }
+    };
+    const setGlobalView = (view) => {
+        const thread = view === 'thread';
+        conversationsScreen.hidden = thread;
+        threadScreen.hidden = ! thread;
+        state.lastView = view;
+        if (thread) root.querySelector('[data-chat-thread-title]')?.focus?.();
+    };
+    const updateThreadHeading = (context, match) => {
+        if (! match) return;
+        if (context.mode === 'global') {
+            threadTitle.textContent = `${match.service_name || 'Partido'} · Chat`;
+            threadSubtitle.textContent = `${dateLabel(match.date + ' ' + match.time_from)} · ${String(match.time_from || '').slice(0, 5)} a ${String(match.time_until || '').slice(0, 5)}`;
+        } else {
+            const title = context.section.querySelector('.match-chat-launch span:nth-child(2) strong');
+            const subtitle = context.section.querySelector('.match-chat-launch span:nth-child(2) small');
+            if (title) title.textContent = `${match.service_name || 'Partido'} · Chat del partido`;
+            if (subtitle) subtitle.textContent = `${dateLabel(match.date + ' ' + match.time_from)} · ${String(match.time_from || '').slice(0, 5)} a ${String(match.time_until || '').slice(0, 5)}`;
+        }
+    };
+    const markRead = async (context) => {
+        if (context.reading || ! context.matchId || context.lastReadSignature === context.signature) return;
+        context.reading = true;
+        try {
+            const payload = new FormData(); payload.append(csrfName, csrfToken);
+            const response = await fetch(`${baseUrl}/app/partidos/${context.matchId}/chat/leido`, { method: 'POST', body: payload, headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' });
+            const data = await response.json().catch(() => ({})); updateCsrf(data);
+            if (response.ok) { context.lastReadSignature = context.signature; updateConversationBadge(data.unread || 0); await refreshConversations(true); }
+        } catch (error) { /* La próxima apertura vuelve a marcar la lectura. */ }
+        context.reading = false;
+    };
+    const loadThread = async (context, force = false) => {
+        if (! context?.matchId || context.loading || state.threadLoading && context.mode === 'global') return;
+        context.loading = true;
+        if (context.mode === 'global') state.threadLoading = true;
+        try {
+            const data = await getJson(`${baseUrl}/app/partidos/${context.matchId}/chat`);
+            const messages = Array.isArray(data.messages) ? data.messages : [];
+            const signature = messageSignature(messages, data.pinned);
+            updateThreadHeading(context, data.match);
+            if (force || context.signature !== signature) {
+                context.signature = signature;
+                renderMessages(context, messages, data.pinned || null, data.canModerate, force);
+            }
+            if ((context.mode === 'global' && state.panelOpen) || (context.mode === 'inline' && ! context.content.hidden)) await markRead(context);
+        } catch (error) {
+            showStatus('No pudimos cargar esta conversación. Intentá nuevamente.', 'warning', context);
+        } finally { context.loading = false; if (context.mode === 'global') state.threadLoading = false; }
+    };
+    const ensureContextEmoji = (context) => {
+        const picker = context.form?.querySelector('[data-chat-emoji-picker]');
+        if (! picker || picker.dataset.ready) return;
+        picker.dataset.ready = 'true';
+        picker.innerHTML = emojiList.map((emoji) => `<button type="button" data-chat-emoji="${emoji}" aria-label="${emoji}">${useNativeEmoji ? emoji : `<img src="${baseUrl}/assets/player/emoji/${emojiAssetCode(emoji)}.svg" alt="${emoji}" loading="lazy">`}</button>`).join('');
+        const toggle = context.form.querySelector('[data-chat-emoji-toggle]');
+        toggle?.addEventListener('click', (event) => { event.stopPropagation(); picker.hidden = ! picker.hidden; });
+        picker.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-chat-emoji]');
+            if (! button) return;
+            const start = context.textarea.selectionStart ?? context.textarea.value.length;
+            const end = context.textarea.selectionEnd ?? context.textarea.value.length;
+            context.textarea.value = context.textarea.value.slice(0, start) + button.dataset.chatEmoji + context.textarea.value.slice(end);
+            context.textarea.focus(); context.textarea.selectionStart = context.textarea.selectionEnd = start + button.dataset.chatEmoji.length;
+            picker.hidden = true; context.textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        document.addEventListener('click', (event) => { if (! context.form.querySelector('[data-chat-emoji-wrap]')?.contains(event.target)) picker.hidden = true; });
+    };
+    const updateReplyPreview = (context) => {
+        if (! context.replyBox) return;
+        const reply = context.reply;
+        context.replyBox.hidden = ! reply;
+        context.replyBox.innerHTML = reply ? `<span><strong>Respondiendo a ${escapeHtml(authorName(reply))}</strong><small>${escapeHtml(reply.deleted_at ? 'Mensaje eliminado por la administración.' : reply.message || '')}</small></span><button type="button" data-chat-cancel-reply aria-label="Cancelar respuesta"><i class="fa-solid fa-xmark"></i></button>` : '';
+    };
+    const autoGrow = (textarea) => { textarea.style.height = 'auto'; textarea.style.height = `${Math.min(textarea.scrollHeight, 132)}px`; };
+    const updateSendState = (context) => { if (context.send) context.send.disabled = ! context.textarea.value.trim() || context.sending; };
+    const sendMessage = async (context) => {
+        const text = context.textarea.value.trim();
+        if (! text || context.sending) return;
+        context.sending = true; updateSendState(context);
+        const payload = new FormData(); payload.append(csrfName, csrfToken); payload.append('message', text);
+        if (context.reply?.id) payload.append('reply_to_message_id', context.reply.id);
+        try {
+            const response = await fetch(`${baseUrl}/app/partidos/${context.matchId}/chat`, { method: 'POST', body: payload, headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' });
+            const data = await response.json().catch(() => ({})); updateCsrf(data);
+            if (! response.ok || ! data.ok) throw new Error(data.message || 'No pudimos enviar el mensaje.');
+            context.textarea.value = ''; state.drafts[context.matchId] = ''; context.reply = null; updateReplyPreview(context); autoGrow(context.textarea);
+            await loadThread(context, true);
+            if (context.messages) context.messages.scrollTop = context.messages.scrollHeight;
+        } catch (error) { const message = error?.message?.startsWith('No pudimos') ? error.message : 'No pudimos enviar el mensaje. El texto quedó guardado.'; showStatus(message, 'danger', context); state.drafts[context.matchId] = text; }
+        context.sending = false; updateSendState(context);
+    };
+    const postModeration = async (context, action, messageId) => {
+        if (action === 'pin' && context.pinnedData && Number(context.pinnedData.id) !== Number(messageId)) {
+            const confirmed = await askConfirmation('Reemplazar mensaje fijado', 'Ya hay un mensaje fijado en este partido. ¿Querés reemplazarlo?');
+            if (! confirmed) return;
+        }
+        try {
+            const payload = new FormData(); payload.append(csrfName, csrfToken);
+            const response = await fetch(`${baseUrl}/app/partidos/${context.matchId}/chat/${Number(messageId)}/${action === 'pin' ? 'fijar' : 'desfijar'}`, { method: 'POST', body: payload, headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' });
+            const data = await response.json().catch(() => ({})); updateCsrf(data);
+            if (! response.ok || ! data.ok) { showStatus(data.message || 'No pudimos actualizar el mensaje.', 'danger', context); return; }
+            await loadThread(context, true);
+        } catch (error) { showStatus('No pudimos actualizar el mensaje. Revisá tu conexión.', 'danger', context); }
+    };
+    const scrollToMessage = (context, messageId) => {
+        const element = context.messages?.querySelector(`[data-message-id="${Number(messageId)}"]`);
+        if (! element) return;
+        element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        element.classList.remove('is-highlighted'); void element.offsetWidth; element.classList.add('is-highlighted');
+        window.setTimeout(() => element.classList.remove('is-highlighted'), 1800);
+    };
+    const bindContextEvents = (context) => {
+        ensureContextEmoji(context);
+        context.textarea.value = state.drafts[context.matchId] || context.textarea.value || '';
+        autoGrow(context.textarea); updateSendState(context);
+        context.textarea.addEventListener('input', () => { state.drafts[context.matchId] = context.textarea.value; autoGrow(context.textarea); updateSendState(context); });
+        context.textarea.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' && ! event.shiftKey && window.matchMedia('(pointer: fine)').matches) { event.preventDefault(); sendMessage(context); }
+        });
+        context.form.addEventListener('submit', (event) => { event.preventDefault(); sendMessage(context); });
+        context.form.addEventListener('click', (event) => {
+            if (event.target.closest('[data-chat-cancel-reply]')) { context.reply = null; updateReplyPreview(context); return; }
+        });
+        context.messages.addEventListener('scroll', () => { renderRecentButton(context, context.messages.scrollHeight - context.messages.scrollTop - context.messages.clientHeight < 90); });
+        context.messages.addEventListener('click', (event) => {
+            const go = event.target.closest('[data-chat-go-message]');
+            if (go) { scrollToMessage(context, go.dataset.chatGoMessage); return; }
+            const action = event.target.closest('[data-chat-action]');
+            if (! action) return;
+            const messageId = Number(action.dataset.messageId);
+            const message = context.messagesData.find((item) => Number(item.id) === messageId);
+            if (action.dataset.chatAction === 'reply') { context.reply = message || null; updateReplyPreview(context); context.textarea.focus(); return; }
+            postModeration(context, action.dataset.chatAction, messageId);
+        });
+        context.pinned?.addEventListener('click', (event) => {
+            const go = event.target.closest('[data-chat-go-message]');
+            if (go) { scrollToMessage(context, go.dataset.chatGoMessage); return; }
+            const action = event.target.closest('[data-chat-action]');
+            if (action) postModeration(context, action.dataset.chatAction, Number(action.dataset.messageId));
+        });
+        context.recent?.addEventListener('click', () => { context.messages.scrollTop = context.messages.scrollHeight; context.recent.hidden = true; });
+    };
+    const makeGlobalContext = (matchId) => ({
+        mode: 'global', matchId, inline: false, messages: threadMessages, pinned: pinnedBox, form: threadForm, textarea: threadTextarea, send: root.querySelector('[data-chat-send]'),
+        replyBox: threadReply, recent: recentButton, status: statusBox, messagesData: [], pinnedData: null, canModerate: false, signature: '', sending: false, reading: false,
+    });
+    const selectConversation = async (matchId) => {
+        const conversation = state.conversations.find((item) => Number(item.match_id) === Number(matchId));
+        if (! conversation) return;
+        state.selectedMatchId = Number(matchId); state.selectedConversation = conversation;
+        const context = state.globalContext || makeGlobalContext(state.selectedMatchId);
+        if (! state.globalContext) { state.globalContext = context; bindContextEvents(context); }
+        context.matchId = state.selectedMatchId; context.signature = ''; context.lastReadSignature = ''; context.messagesData = []; context.reply = null; context.textarea.value = state.drafts[context.matchId] || ''; autoGrow(context.textarea); updateSendState(context); updateReplyPreview(context);
+        setGlobalView('thread'); await loadThread(context, true); context.messages.scrollTop = context.messages.scrollHeight;
+    };
+    const bindInlineChats = () => {
+        document.querySelectorAll('.match-chat-section').forEach((section) => {
+            const form = section.querySelector('.match-chat-form');
+            const messages = section.querySelector('.match-chat-messages');
+            const pinned = section.querySelector('.match-chat-pinned');
+            const content = section.querySelector('.match-chat-content');
+            const launchButton = section.querySelector('.match-chat-launch');
+            if (! form || ! messages || ! content || form.dataset.chatBound) return;
+            form.dataset.chatBound = 'true';
+            const matchId = Number((form.action.match(/partidos\/(\d+)\/chat/) || [])[1] || 0);
+            if (! matchId) return;
+            let status = section.querySelector('[data-inline-chat-status]');
+            if (! status) { status = document.createElement('div'); status.dataset.inlineChatStatus = 'true'; status.className = 'player-chat-status'; status.hidden = true; content.prepend(status); }
+            const context = { mode: 'inline', inline: true, section, content, matchId, messages, pinned, form, textarea: form.querySelector('textarea'), send: form.querySelector('[type="submit"]'), replyBox: null, recent: null, status, messagesData: [], pinnedData: null, canModerate: false, signature: '', sending: false, reading: false };
+            const replyBox = document.createElement('div'); replyBox.className = 'player-chat-reply-preview'; replyBox.dataset.chatReply = 'true'; replyBox.hidden = true; form.prepend(replyBox); context.replyBox = replyBox;
+            const recent = document.createElement('button'); recent.type = 'button'; recent.className = 'player-chat-recent-button'; recent.textContent = 'Ver mensajes recientes'; recent.hidden = true; messages.parentElement.insertBefore(recent, messages.nextSibling); context.recent = recent;
+            state.contexts.push(context); bindContextEvents(context);
+            launchButton?.addEventListener('click', async () => {
+                const open = ! content.hidden;
+                content.hidden = open; launchButton.setAttribute('aria-expanded', open ? 'false' : 'true'); launchButton.classList.toggle('is-open', ! open); section.classList.toggle('is-open', ! open);
+                if (! open) { await loadThread(context, true); context.messages.scrollTop = context.messages.scrollHeight; context.textarea.focus(); }
+            });
+            loadThread(context, false);
+        });
+    };
+
+    launch.addEventListener('click', async () => {
+        if (! panel.hidden) { closePanel(); return; }
+        panel.hidden = false; state.panelOpen = true; page.classList.add('player-chat-open'); launch.setAttribute('aria-expanded', 'true');
+        await refreshConversations(false);
+        if (state.selectedMatchId && state.conversations.some((conversation) => Number(conversation.match_id) === state.selectedMatchId)) await selectConversation(state.selectedMatchId);
+        else setGlobalView('conversations');
+    });
+    root.querySelector('[data-chat-close]').addEventListener('click', closePanel);
+    root.querySelector('[data-chat-back]').addEventListener('click', () => setGlobalView('conversations'));
+    conversationsBox.addEventListener('click', (event) => { const row = event.target.closest('[data-chat-conversation]'); if (row) selectConversation(Number(row.dataset.chatConversation)); });
+    function closePanel() { panel.hidden = true; state.panelOpen = false; page.classList.remove('player-chat-open'); launch.setAttribute('aria-expanded', 'false'); launch.focus(); }
+    window.LaBarcaChat = {
+        handleNotification(notification) {
+            if (notification?.type === 'match_chat') { refreshConversations(false); launch.classList.add('is-attention'); window.setTimeout(() => launch.classList.remove('is-attention'), 900); }
+        },
+        async open(matchId) { state.selectedMatchId = Number(matchId); panel.hidden = false; state.panelOpen = true; page.classList.add('player-chat-open'); await refreshConversations(true); await selectConversation(Number(matchId)); },
+        refresh: refreshConversations,
+    };
+    window.setInterval(() => {
+        if (document.hidden) return;
+        refreshConversations(true);
+        if (state.panelOpen && state.globalContext) loadThread(state.globalContext, false);
+        state.contexts.filter((context) => context.content && ! context.content.hidden).forEach((context) => loadThread(context, false));
+    }, 7000);
+    document.addEventListener('visibilitychange', () => { if (! document.hidden) { refreshConversations(true); if (state.globalContext && state.panelOpen) loadThread(state.globalContext, true); } });
+    bindInlineChats();
+    refreshConversations(true);
+}());

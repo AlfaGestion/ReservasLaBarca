@@ -50,6 +50,7 @@ if ($player) {
     <script src="<?= base_url('assets/player/player-theme.js') ?>" defer></script>
     <script src="<?= base_url('assets/player/player-carousel.js') ?>" defer></script>
     <script src="<?= base_url('assets/player/player-notifications.js') ?>" defer></script>
+    <script src="<?= base_url('assets/player/player-chat.js') ?>" defer></script>
 </head>
 <body class="player-app<?= !empty($minimalLayout) ? ' player-minimal' : '' ?><?= ($contentView ?? '') === 'player/login' ? ' login-screen' : '' ?>" data-player-notifications="<?= $player ? 'true' : 'false' ?>" data-player-id="<?= (int) ($player['id'] ?? 0) ?>" data-notification-last-id="<?= $playerLastNotificationId ?>" data-player-base-url="<?= esc(rtrim(base_url(), '/')) ?>" data-csrf-name="<?= esc(csrf_token()) ?>">
 <header class="player-header">
@@ -103,6 +104,7 @@ if ($player) {
     <?= view($contentView, get_defined_vars()) ?>
 </main>
 <?php if ($player): ?><div class="player-notification-toast" data-notification-toast role="status" aria-live="polite" hidden></div><?php endif; ?>
+<?php if ($player): ?><div id="player-global-chat" data-player-chat-root></div><?php endif; ?>
 <nav class="mobile-nav" aria-label="Navegación móvil">
     <a class="<?= $navActive('inicio') ? 'is-active' : '' ?>" href="<?= base_url('app') ?>"><span>⌂</span>Inicio</a>
     <a class="<?= $navActive('partidos') ? 'is-active' : '' ?>" href="<?= base_url('app/partidos') ?>"><span>◉</span>Partidos</a>

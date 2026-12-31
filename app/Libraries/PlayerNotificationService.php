@@ -83,6 +83,18 @@ class PlayerNotificationService
         return (bool) $this->model->where('id', $notificationId)->where('player_id', $playerId)->set(['is_read' => 1])->update();
     }
 
+    public function markMatchChatRead(int $playerId, int $matchId): bool
+    {
+        if ($playerId <= 0 || $matchId <= 0 || ! $this->isAvailable()) return false;
+
+        return (bool) $this->model
+            ->where('player_id', $playerId)
+            ->where('type', 'match_chat')
+            ->where('url', 'app/partidos/detalle/' . $matchId)
+            ->set(['is_read' => 1])
+            ->update();
+    }
+
     public function findForPlayer(int $notificationId, int $playerId): ?array
     {
         if ($notificationId <= 0 || $playerId <= 0 || ! $this->isAvailable()) {

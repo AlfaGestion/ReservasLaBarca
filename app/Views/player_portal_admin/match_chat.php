@@ -11,9 +11,19 @@
             <div id="portal-chat-feedback" class="alert" role="status" hidden></div>
             <div id="portal-chat-pinned" class="portal-chat-pinned" hidden></div>
             <div id="portal-chat-history" class="portal-match-chat-history" aria-live="polite"></div>
+            <div id="portal-chat-confirm" class="portal-chat-confirm" role="dialog" aria-modal="true" aria-labelledby="portal-chat-confirm-title" hidden>
+                <div class="portal-chat-confirm-card">
+                    <h2 id="portal-chat-confirm-title"></h2>
+                    <p id="portal-chat-confirm-text"></p>
+                    <label id="portal-chat-confirm-reason-wrap" hidden>Motivo (opcional)<textarea id="portal-chat-confirm-reason" rows="2" maxlength="500"></textarea></label>
+                    <div><button type="button" class="btn btn-outline-secondary" id="portal-chat-confirm-cancel">Cancelar</button><button type="button" class="btn btn-primary" id="portal-chat-confirm-ok">Confirmar</button></div>
+                </div>
+            </div>
             <form method="post" action="<?= base_url('admin/portal/partidos/' . (int) $match['id'] . '/chat') ?>" id="portal-chat-form" class="mt-3">
                 <?= csrf_field() ?>
                 <label class="form-label" for="portal-chat-message">Mensaje para los participantes</label>
+                <div id="portal-chat-reply" class="portal-chat-reply" hidden></div>
+                <input type="hidden" name="reply_to_message_id" id="portal-chat-reply-id" value="">
                 <textarea class="form-control" id="portal-chat-message" name="message" rows="3" maxlength="1000" required placeholder="Escribí un mensaje para el equipo..."></textarea>
                 <button class="btn btn-primary mt-2" type="submit">Enviar como Administración</button>
             </form>
@@ -38,6 +48,20 @@
 .portal-chat-pinned-content strong, .portal-chat-pinned-content span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .portal-chat-pinned-content span { color:var(--app-text-muted, #64788a); font-size:.9rem; }
 body.theme-dark .portal-chat-message-actions button:hover, body.theme-dark .portal-chat-pinned button:hover { background:var(--app-surface-alt, #1b3148); }
+.portal-chat-reply { display:flex; align-items:center; justify-content:space-between; gap:.75rem; margin-bottom:.55rem; padding:.55rem .75rem; border-left:3px solid var(--app-primary); border-radius:8px; background:var(--app-surface-alt); color:var(--app-text); }
+.portal-chat-reply span { display:grid; gap:.15rem; min-width:0; }
+.portal-chat-reply small { overflow:hidden; color:var(--app-text-muted); text-overflow:ellipsis; white-space:nowrap; }
+.portal-chat-reply button { border:0; background:transparent; color:var(--app-text-muted); cursor:pointer; }
+.portal-chat-quoted { display:grid; gap:.15rem; margin:.35rem 0 0; padding:.4rem .55rem; border:0; border-left:3px solid var(--app-primary); border-radius:6px; background:var(--app-surface-alt); color:inherit; text-align:left; cursor:pointer; }
+.portal-chat-quoted small { margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.portal-chat-confirm { position:fixed; inset:0; z-index:1100; display:grid; place-items:center; padding:1rem; background:color-mix(in srgb, var(--app-text) 35%, transparent); }
+.portal-chat-confirm[hidden] { display:none; }
+.portal-chat-confirm-card { width:min(420px, 100%); padding:1.2rem; border:1px solid var(--app-border); border-radius:14px; background:var(--app-surface); color:var(--app-text); box-shadow:var(--app-shadow); }
+.portal-chat-confirm-card h2 { margin:0 0 .5rem; font-size:1.1rem; }
+.portal-chat-confirm-card p { margin:.25rem 0 .8rem; color:var(--app-text-muted); }
+.portal-chat-confirm-card label { display:grid; gap:.35rem; margin-bottom:.85rem; font-size:.9rem; }
+.portal-chat-confirm-card textarea { width:100%; box-sizing:border-box; resize:vertical; border:1px solid var(--app-border); border-radius:8px; background:var(--app-input-bg); color:var(--app-text); padding:.5rem; font:inherit; }
+.portal-chat-confirm-card > div:last-child { display:flex; justify-content:flex-end; gap:.5rem; }
 </style>
 <script>
 (function () {
@@ -45,6 +69,15 @@ body.theme-dark .portal-chat-message-actions button:hover, body.theme-dark .port
     const pinnedBox = document.getElementById('portal-chat-pinned');
     const form = document.getElementById('portal-chat-form');
     const feedback = document.getElementById('portal-chat-feedback');
+    const replyBox = document.getElementById('portal-chat-reply');
+    const replyId = document.getElementById('portal-chat-reply-id');
+    const confirmBox = document.getElementById('portal-chat-confirm');
+    const confirmTitle = document.getElementById('portal-chat-confirm-title');
+    const confirmText = document.getElementById('portal-chat-confirm-text');
+    const confirmReasonWrap = document.getElementById('portal-chat-confirm-reason-wrap');
+    const confirmReason = document.getElementById('portal-chat-confirm-reason');
+    const confirmOk = document.getElementById('portal-chat-confirm-ok');
+    const confirmCancel = document.getElementById('portal-chat-confirm-cancel');
     if (!history || !form) return;
     const matchId = <?= (int) $match['id'] ?>;
     const currentCsrfName = <?= json_encode(csrf_token()) ?>;
@@ -60,6 +93,24 @@ body.theme-dark .portal-chat-message-actions button:hover, body.theme-dark .port
     const authorName = (message) => message.sender_type === 'admin' ? 'Administración' : `${message.sender_first_name || ''} ${message.sender_last_name || ''}`.trim() || 'Jugador';
     const showFeedback = (message, type) => { feedback.textContent = message || ''; feedback.className = `alert alert-${type || 'info'}`; feedback.hidden = !message; if (message) window.setTimeout(() => { feedback.hidden = true; }, 3500); };
     const actionButton = (label, action, messageId, extraClass = '') => `<button type="button" class="${extraClass}" data-chat-action="${action}" data-message-id="${Number(messageId)}">${label}</button>`;
+    const replyAuthorName = (message) => message.reply_to_sender_type === 'admin' ? 'Administración' : `${message.reply_to_first_name || ''} ${message.reply_to_last_name || ''}`.trim() || 'Jugador';
+    const replyMarkup = (message) => !message.reply_to_message_id ? '' : `<button type="button" class="portal-chat-quoted" data-chat-go-to="${Number(message.reply_to_message_id)}"><strong>${escapeHtml(replyAuthorName(message))}</strong><small>${escapeHtml(message.reply_to_deleted_at ? 'Mensaje eliminado por la administración.' : message.reply_to_message || '')}</small></button>`;
+    const askConfirmation = (title, text, withReason = false) => new Promise((resolve) => {
+        confirmTitle.textContent = title;
+        confirmText.textContent = text;
+        confirmReasonWrap.hidden = !withReason;
+        confirmReason.value = '';
+        confirmBox.hidden = false;
+        const finish = (value) => { confirmBox.hidden = true; confirmOk.removeEventListener('click', accept); confirmCancel.removeEventListener('click', reject); resolve(value); };
+        const accept = () => finish({ confirmed: true, reason: withReason ? confirmReason.value.trim() : '' });
+        const reject = () => finish({ confirmed: false, reason: '' });
+        confirmOk.addEventListener('click', accept); confirmCancel.addEventListener('click', reject); confirmOk.focus();
+    });
+    const setReply = (message) => {
+        replyId.value = message ? Number(message.id) : '';
+        replyBox.hidden = !message;
+        replyBox.innerHTML = message ? `<span><strong>Respondiendo a ${escapeHtml(authorName(message))}</strong><small>${escapeHtml(message.deleted_at ? 'Mensaje eliminado por la administración.' : message.message || '')}</small></span><button type="button" data-chat-cancel-reply aria-label="Cancelar respuesta">×</button>` : '';
+    };
     const renderPinned = () => {
         if (!pinned || pinned.deleted_at) { pinnedBox.hidden = true; pinnedBox.innerHTML = ''; return; }
         pinnedBox.hidden = false;
@@ -75,6 +126,12 @@ body.theme-dark .portal-chat-message-actions button:hover, body.theme-dark .port
             const controls = deleted ? '' : (selected ? actionButton('Desfijar mensaje', 'unpin', message.id) : actionButton('Fijar mensaje', 'pin', message.id)) + actionButton('Eliminar mensaje', 'delete', message.id, 'text-danger');
             return `<article class="portal-match-chat-message${message.sender_type === 'admin' ? ' is-admin' : ''}${selected ? ' is-pinned' : ''}${deleted ? ' is-deleted' : ''}" data-message-id="${Number(message.id)}"><div><strong>${escapeHtml(authorName(message))}${organizer && message.sender_type !== 'admin' ? ' · Organizador' : ''}</strong><small>${escapeHtml(dateLabel(message.created_at))}</small></div>${deleted ? '<p>Mensaje eliminado por la administración.</p>' : `<p>${escapeHtml(message.message || '').replace(/\n/g, '<br>')}</p><div class="portal-chat-message-actions">${controls}</div>`}</article>`;
         }).join('');
+        messages.forEach((message) => {
+            const item = history.querySelector(`[data-message-id="${Number(message.id)}"]`);
+            if (!item) return;
+            if (message.reply_to_message_id) item.insertAdjacentHTML('afterbegin', replyMarkup(message));
+            if (!message.deleted_at) item.querySelector('.portal-chat-message-actions')?.insertAdjacentHTML('beforeend', actionButton('Responder', 'reply', message.id));
+        });
         renderPinned();
         if (wasNearBottom) history.scrollTop = history.scrollHeight;
     };
@@ -84,7 +141,7 @@ body.theme-dark .portal-chat-message-actions button:hover, body.theme-dark .port
         try {
             const response = await fetch(jsonEndpoint, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
             if (!response.ok) return;
-            const data = await response.json();
+            const data = await response.json().catch(() => ({}));
             messages = Array.isArray(data.messages) ? data.messages : [];
             pinned = data.pinned || null;
             renderMessages();
@@ -93,30 +150,34 @@ body.theme-dark .portal-chat-message-actions button:hover, body.theme-dark .port
     const postAction = async (url, payload) => {
         payload.append(currentCsrfName, csrfToken);
         const response = await fetch(url, { method: 'POST', body: payload, headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' });
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
         updateCsrf(data);
         if (!response.ok || !data.ok) throw new Error(data.message || 'No pudimos actualizar el chat.');
         showFeedback(data.message, 'success');
         await refresh();
     };
-    history.addEventListener('click', (event) => {
+    history.addEventListener('click', async (event) => {
+        const goTo = event.target.closest('[data-chat-go-to]');
+        if (goTo) { history.querySelector(`[data-message-id="${Number(goTo.dataset.chatGoTo)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
         const button = event.target.closest('[data-chat-action]');
         if (!button) return;
         const messageId = Number(button.dataset.messageId);
         const action = button.dataset.chatAction;
-        if (action === 'pin' && pinned && Number(pinned.id) !== messageId && !window.confirm('Ya hay un mensaje fijado. ¿Querés reemplazarlo?')) return;
-        if (action === 'delete' && !window.confirm('¿Querés eliminar este mensaje? Se conservará un registro administrativo.')) return;
+        if (action === 'reply') { setReply(messages.find((message) => Number(message.id) === messageId) || null); form.querySelector('textarea')?.focus(); return; }
+        if (action === 'pin' && pinned && Number(pinned.id) !== messageId && !(await askConfirmation('Reemplazar mensaje fijado', 'Ya hay un mensaje fijado en este partido. ¿Querés reemplazarlo?')).confirmed) return;
+        let reason = '';
+        if (action === 'delete') { const result = await askConfirmation('Eliminar mensaje', 'El mensaje se ocultará para todos y quedará registrado en la auditoría.', true); if (!result.confirmed) return; reason = result.reason; }
         const payload = new FormData();
-        if (action === 'delete') { const reason = window.prompt('Motivo de eliminación (opcional):', '') || ''; payload.append('reason', reason); }
+        if (action === 'delete') payload.append('reason', reason);
         const url = `${endpoint}/${messageId}/${action === 'pin' ? 'fijar' : action === 'unpin' ? 'desfijar' : 'eliminar'}`;
-        postAction(url, payload).catch((error) => showFeedback(error.message, 'danger'));
+        postAction(url, payload).catch((error) => showFeedback(error?.message?.startsWith('No pudimos') ? error.message : 'No pudimos actualizar el mensaje. Revisá tu conexión.', 'danger'));
     });
     pinnedBox.addEventListener('click', (event) => {
         const goTo = event.target.closest('[data-chat-go-to]');
         if (goTo) document.querySelector(`[data-message-id="${Number(goTo.dataset.chatGoTo)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         const button = event.target.closest('[data-chat-action="unpin"]');
         if (!button) return;
-        postAction(`${endpoint}/${Number(button.dataset.messageId)}/desfijar`, new FormData()).catch((error) => showFeedback(error.message, 'danger'));
+        postAction(`${endpoint}/${Number(button.dataset.messageId)}/desfijar`, new FormData()).catch((error) => showFeedback(error?.message?.startsWith('No pudimos') ? error.message : 'No pudimos actualizar el mensaje. Revisá tu conexión.', 'danger'));
     });
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -126,11 +187,15 @@ body.theme-dark .portal-chat-message-actions button:hover, body.theme-dark .port
         button.disabled = true;
         try {
             const response = await fetch(endpoint, { method: 'POST', body: new FormData(form), headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' });
-            const data = await response.json(); updateCsrf(data);
+            const data = await response.json().catch(() => ({})); updateCsrf(data);
             if (!response.ok || !data.ok) throw new Error(data.message || 'No pudimos enviar el mensaje.');
             textarea.value = ''; await refresh(); showFeedback('Mensaje enviado al partido.', 'success');
-        } catch (error) { showFeedback(error.message, 'danger'); } finally { button.disabled = false; }
+        } catch (error) { showFeedback(error?.message?.startsWith('No pudimos') ? error.message : 'No pudimos enviar el mensaje. Revisá tu conexión.', 'danger'); } finally { button.disabled = false; }
     });
+    form.querySelector('textarea')?.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey && window.matchMedia('(pointer: fine)').matches) { event.preventDefault(); form.requestSubmit(); }
+    });
+    form.addEventListener('click', (event) => { if (event.target.closest('[data-chat-cancel-reply]')) setReply(null); });
     renderMessages();
     window.setInterval(refresh, 4000);
 }());

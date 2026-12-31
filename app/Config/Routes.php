@@ -57,8 +57,10 @@ $routes->group('app', function ($routes) {
         $routes->get('partidos', 'PlayerMatches::index');
         $routes->get('partidos/crear', 'PlayerMatches::create');
         $routes->get('partidos/detalle/(:num)', 'PlayerMatches::detail/$1');
+        $routes->get('partidos/chat/conversaciones', 'PlayerMatches::chatConversations');
         $routes->get('partidos/(:num)/chat', 'PlayerMatches::chat/$1');
         $routes->post('partidos/(:num)/chat', 'PlayerMatches::sendChatMessage/$1', ['filter' => 'csrf']);
+        $routes->post('partidos/(:num)/chat/leido', 'PlayerMatches::markChatRead/$1', ['filter' => 'csrf']);
         $routes->post('partidos/(:num)/chat/(:num)/fijar', 'PlayerMatches::pinChatMessage/$1/$2', ['filter' => 'csrf']);
         $routes->post('partidos/(:num)/chat/(:num)/desfijar', 'PlayerMatches::unpinChatMessage/$1/$2', ['filter' => 'csrf']);
         $routes->get('jugadores/(:num)', 'PlayerMatches::publicProfile/$1');
