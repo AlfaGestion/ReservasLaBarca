@@ -17,6 +17,12 @@ $hasFootballService = in_array('football', $availableCodes, true) || in_array('f
 $hasPadelService = in_array('padel', $availableCodes, true);
 $hasFootball = in_array('football', $favoriteCodes, true) || in_array('futbol', $favoriteCodes, true);
 $hasPadel = in_array('padel', $favoriteCodes, true);
+$birthDate = ! empty($player['date_of_birth']) ? date('d/m/Y', strtotime($player['date_of_birth'])) : '';
+$age = null;
+if ($birthDate !== '') {
+    $birthDateObject = new DateTime($player['date_of_birth']);
+    $age = $birthDateObject->diff(new DateTime('today'))->y;
+}
 ?>
 <section class="profile-head"><div><span class="eyebrow orange">MI ESPACIO</span><h1>Hola, <?= esc($player['first_name']) ?>.</h1><p>Tu perfil de jugador, siempre listo para el próximo partido.</p></div><a class="button button-ghost" href="<?= base_url('app/logout') ?>">Cerrar sesión</a></section>
 <section class="profile-grid">
@@ -26,6 +32,7 @@ $hasPadel = in_array('padel', $favoriteCodes, true);
             <div class="form-row"><label for="profile-first-name">Nombre<input id="profile-first-name" type="text" name="first_name" value="<?= esc($player['first_name']) ?>" required></label><label for="profile-last-name">Apellido<input id="profile-last-name" type="text" name="last_name" value="<?= esc($player['last_name']) ?>" required></label></div>
             <label for="profile-email">Correo electrónico<input id="profile-email" type="email" value="<?= esc($player['email']) ?>" disabled><small>El correo no se puede cambiar desde el perfil.</small></label>
             <label for="profile-phone">Teléfono<input id="profile-phone" type="tel" name="phone" value="<?= esc($player['phone'] ?? '') ?>" required></label>
+            <label for="profile-date-of-birth">Fecha de nacimiento<input id="profile-date-of-birth" type="text" name="date_of_birth" value="<?= esc($birthDate) ?>" required inputmode="numeric" maxlength="10" pattern="[0-9]{2}/[0-9]{2}/[0-9]{4}" placeholder="DD/MM/YYYY" autocomplete="bday"><small>Formato: DD/MM/YYYY<?= $age === null ? '' : ' · Edad: ' . (int) $age . ' años' ?></small></label>
             <label for="profile-locality">Localidad<input id="profile-locality" type="text" name="locality" value="<?= esc($player['locality'] ?? '') ?>"></label>
             <fieldset><legend>Deportes favoritos</legend><?php if ($favoriteServices === []): ?><p class="booking-muted">Todavía no hay deportes configurados para seleccionar.</p><?php else: ?><div class="check-grid"><?php foreach ($favoriteServices as $service): ?><?php $code = (string) ($service['code'] ?? ''); $profileSport = $code === 'futbol' ? 'football' : $code; ?><label class="check-pill"><input type="checkbox" name="favorite_sports[]" value="<?= esc($service['name']) ?>" data-favorite-sport="<?= esc($profileSport) ?>" <?= (in_array($service['name'], $favoriteSports, true) || in_array($code, $favoriteSports, true)) ? 'checked' : '' ?>><span><?= esc($service['name']) ?></span></label><?php endforeach; ?></div><?php endif; ?></fieldset>
             <?php if ($hasFootballService || $hasPadelService): ?><fieldset class="sport-profile-settings"><legend>Perfil deportivo</legend><p class="field-help">Estos datos ayudan a otros jugadores a conocerte mejor. Son opcionales.</p><p class="sport-profile-empty" data-no-sport-profile-message hidden>Elegí Fútbol, Pádel o ambos en Deportes favoritos para completar tu perfil deportivo.</p><div class="sport-profile-grid">

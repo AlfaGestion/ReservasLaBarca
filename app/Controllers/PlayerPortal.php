@@ -45,6 +45,19 @@ class PlayerPortal extends BaseController
         return redirect()->to(base_url($route))->with('player_msg', ['type' => 'error', 'body' => $message]);
     }
 
+    private function parseBirthDate(string $value): ?string
+    {
+        $value = trim($value);
+        if (! preg_match('/^\d{2}\/\d{2}\/\d{4}$/', $value)) return null;
+
+        $date = \DateTime::createFromFormat('!d/m/Y', $value);
+        $errors = \DateTime::getLastErrors();
+        if (! $date || (is_array($errors) && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)) || $date->format('d/m/Y') !== $value) return null;
+        if ($date > new \DateTime('today')) return null;
+
+        return $date->format('Y-m-d');
+    }
+
     public function index()
     {
         $services = new ServicesModel();
@@ -110,6 +123,7 @@ class PlayerPortal extends BaseController
             'email' => strtolower($this->input('email')),
             'phone' => $this->input('phone'),
         ];
+        $data['date_of_birth'] = $this->parseBirthDate($this->input('date_of_birth'));
         $password = (string) $this->request->getPost('password');
         $confirmation = (string) $this->request->getPost('password_confirmation');
         if ((string) $this->request->getPost('website') !== '') {
@@ -118,6 +132,7 @@ class PlayerPortal extends BaseController
         if (! $this->allowRequest('register', $this->request->getIPAddress(), 300)) {
             return $this->redirectWithError('app/registro', 'Esperá unos minutos antes de volver a intentarlo.');
         }
+        if ($data['date_of_birth'] === null) return $this->redirectWithError('app/registro', 'Ingresá una fecha de nacimiento válida con el formato DD/MM/YYYY.');
         if (in_array('', $data, true) || $password === '' || strlen($password) < 8) {
             return $this->redirectWithError('app/registro', 'Completá todos los campos y usá una contraseña de al menos 8 caracteres.');
         }
@@ -291,11 +306,13 @@ class PlayerPortal extends BaseController
     public function updateProfile()
     {
         $player = $this->currentPlayer();
+        $birthDate = $this->parseBirthDate($this->input('date_of_birth'));
         $data = [
             'first_name' => $this->input('first_name'),
             'last_name' => $this->input('last_name'),
             'phone' => $this->input('phone'),
             'locality' => $this->input('locality'),
+            'date_of_birth' => $birthDate,
             'favorite_sports' => json_encode($this->validFavoriteSports($this->request->getPost('favorite_sports') ?? []), JSON_UNESCAPED_UNICODE),
             'notify_favorite_matches' => $this->request->getPost('notify_favorite_matches') ? 1 : 0,
             'updated_at' => date('Y-m-d H:i:s'),
@@ -328,6 +345,7 @@ class PlayerPortal extends BaseController
         if (! $player || $data['first_name'] === '' || $data['last_name'] === '') {
             return $this->redirectWithError('app/perfil', 'Nombre y apellido son obligatorios.');
         }
+        if ($birthDate === null) return $this->redirectWithError('app/perfil', 'Ingresá una fecha de nacimiento válida con el formato DD/MM/YYYY.');
         $this->players()->update($player['id'], $data);
         return redirect()->to(base_url('app/perfil'))->with('player_msg', ['type' => 'success', 'body' => 'Perfil actualizado.']);
     }

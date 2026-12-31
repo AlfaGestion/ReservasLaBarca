@@ -10,7 +10,7 @@ class PlayerAccountsModel extends Model
     protected $primaryKey = 'id';
     protected $returnType = 'array';
     protected $allowedFields = [
-        'first_name', 'last_name', 'email', 'phone', 'locality', 'password_hash', 'avatar_path',
+        'first_name', 'last_name', 'email', 'phone', 'locality', 'date_of_birth', 'password_hash', 'avatar_path',
         'favorite_sports', 'sport_profiles', 'reset_token_hash', 'reset_expires_at', 'reset_used_at',
         'email_verified_at', 'verification_token_hash', 'verification_expires_at',
         'verification_sent_at', 'session_version', 'status', 'notify_favorite_matches',
