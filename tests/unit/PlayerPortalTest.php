@@ -34,4 +34,9 @@ final class PlayerPortalTest extends CIUnitTestCase
 
         $this->assertNull($this->parseBirthDate($future));
     }
+
+    public function testBirthDateRejectsEvidentlyInvalidYear(): void
+    {
+        $this->assertNull($this->parseBirthDate('01/01/1800'));
+    }
 }

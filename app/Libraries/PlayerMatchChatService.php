@@ -39,12 +39,28 @@ class PlayerMatchChatService
      * recientes; con after_id trae solamente los nuevos y con before_id
      * permite cargar mensajes anteriores sin mover el scroll del usuario.
      */
-    public function messagePage(int $matchId, int $beforeId = 0, int $afterId = 0, int $limit = 50, string $changesSince = ''): array
+    public function messagePage(int $matchId, int $beforeId = 0, int $afterId = 0, int $limit = 50, string $changesSince = '', int $aroundId = 0): array
     {
         if (! $this->available() || $matchId <= 0) return ['messages' => [], 'has_more' => false, 'next_before_id' => 0];
 
         $limit = max(10, min(100, $limit));
         $builder = $this->messageBuilder()->where('m.match_id', $matchId);
+        $loadingAround = $aroundId > 0;
+        if ($loadingAround) {
+            $beforeLimit = max(1, (int) floor($limit / 2));
+            $beforeRows = $this->messageBuilder()->where('m.match_id', $matchId)->where('m.id <=', $aroundId)->orderBy('m.id', 'DESC')->get($beforeLimit + 1)->getResultArray();
+            $afterRows = $this->messageBuilder()->where('m.match_id', $matchId)->where('m.id >', $aroundId)->orderBy('m.id', 'ASC')->get($limit - min($beforeLimit, count($beforeRows)))->getResultArray();
+            $hasMore = count($beforeRows) > $beforeLimit;
+            if ($hasMore) $beforeRows = array_slice($beforeRows, 0, $beforeLimit);
+            $rows = array_merge(array_reverse($beforeRows), $afterRows);
+            $rows = $this->redactMessages($rows);
+            return [
+                'messages' => $rows,
+                'has_more' => $hasMore,
+                'next_before_id' => $rows !== [] ? (int) $rows[0]['id'] : 0,
+                'last_message_id' => $rows !== [] ? (int) $rows[count($rows) - 1]['id'] : 0,
+            ];
+        }
         $loadingOlder = $beforeId > 0;
         $loadingNewer = ! $loadingOlder && $afterId > 0;
         if ($loadingOlder) {

@@ -45,6 +45,7 @@ $routes->group('app', function ($routes) {
     $routes->get('logout', 'PlayerPortal::logout');
     $routes->group('', ['filter' => 'playerAuth'], function ($routes) {
         $routes->get('perfil', 'PlayerPortal::profile');
+        $routes->get('perfil/publico', 'PlayerMatches::publicProfilePreview');
         $routes->get('ranking', 'PlayerPortal::ranking');
         $routes->post('perfil', 'PlayerPortal::updateProfile', ['filter' => 'csrf']);
         $routes->get('reservas', 'PlayerBookings::index');

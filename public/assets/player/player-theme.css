@@ -643,6 +643,11 @@ body.player-app { background: var(--app-bg); color: var(--app-text); font-family
 .player-chat-status { margin: 8px 12px 0; padding: 8px 10px; border: 1px solid var(--app-border); border-radius: 9px; background: var(--app-surface-alt); color: var(--app-text); font-size: var(--app-text-xs); }
 .player-chat-status.is-danger { border-color: var(--app-danger-text); }
 .player-chat-status[hidden] { display: none; }
+.player-chat-skeleton { display: grid; align-content: start; gap: 10px; padding: 14px 10px; }
+.player-chat-skeleton span { display: block; width: 68%; height: 54px; border-radius: 14px; background: linear-gradient(90deg, var(--app-surface) 25%, var(--app-surface-alt) 50%, var(--app-surface) 75%); background-size: 220% 100%; animation: player-chat-skeleton 1.25s ease-in-out infinite; }
+.player-chat-skeleton span:nth-child(2), .player-chat-skeleton span:nth-child(4) { justify-self: end; width: 54%; }
+@keyframes player-chat-skeleton { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.player-chat-composer.is-loading { pointer-events: none; }
 .player-chat-confirm { position: fixed; z-index: 1100; inset: 0; display: grid; place-items: center; padding: 20px; background: color-mix(in srgb, var(--app-overlay) 76%, transparent); pointer-events: auto; }
 .player-chat-confirm-card { width: min(380px, 100%); padding: 20px; border: 1px solid var(--app-border); border-radius: 16px; background: var(--app-surface); color: var(--app-text); box-shadow: var(--app-shadow); }
 .player-chat-confirm-card h3 { margin: 0 0 7px; }
@@ -673,22 +678,35 @@ body.player-chat-open .mobile-nav { visibility: hidden; pointer-events: none; }
 .match-request-row > strong { flex: 1; min-width: 130px; }
 .match-request-actions { display: flex; gap: 7px; }
 .match-request-actions form { margin: 0; }
-.public-player-page { max-width: 700px; margin: 62px auto 0; }
-.public-player-card { margin-top: 18px; padding: 34px; }
-.public-player-hero { display: flex; align-items: center; gap: 18px; margin: 24px 0 34px; }
-.public-player-hero .avatar-large { flex: 0 0 auto; width: 88px; height: 88px; }
-.public-player-hero h1 { margin: 0 0 5px; font-size: clamp(28px, 5vw, 42px); }
-.public-player-hero p { margin: 0; color: var(--app-text-muted); }
-.public-player-sections { display: grid; gap: 25px; padding-top: 25px; border-top: 1px solid var(--app-border); }
-.public-player-sections section { display: grid; gap: 10px; }
-.public-player-sections p { margin: 0; }
-.public-sport-list { display: flex; flex-wrap: wrap; gap: 8px; }
-.public-sport-list span { padding: 8px 12px; border: 1px solid var(--app-border); border-radius: 999px; background: var(--app-surface-alt); color: var(--app-text); font-size: 13px; }
-.public-player-locality { color: var(--app-text); }
-.public-player-locality i { margin-right: 5px; color: var(--app-primary-hover); }
-.public-profile-note { display: flex; gap: 9px; margin: 30px 0 0; padding: 13px 15px; border-radius: 10px; background: var(--app-surface-alt); color: var(--app-text-muted); font-size: 12px; }
+.public-player-page { width: min(100% - 32px, 920px); margin: 46px auto 0; }
+.public-player-card { display: grid; gap: 28px; margin-top: 18px; padding: clamp(22px, 4vw, 40px); }
+.public-player-hero { display: flex; align-items: center; gap: 20px; padding-bottom: 26px; border-bottom: 1px solid var(--app-border); }
+.public-player-avatar { flex: 0 0 auto; width: 92px; height: 92px; border: 5px solid var(--app-selection-bg); }
+.public-player-identity { display: grid; min-width: 0; gap: 7px; }
+.public-player-identity h1 { margin: 0; font-size: clamp(28px, 5vw, 42px); }
+.public-player-meta, .public-player-member { margin: 0; color: var(--app-text-muted); }
+.public-player-member { font-size: var(--app-text-sm); }
+.public-player-identity .reputation-level { justify-self: start; margin-top: 4px; }
+.public-player-section-heading { display: grid; gap: 5px; }
+.public-player-section-heading h2 { margin: 0; color: var(--app-text); font-size: var(--app-heading-md); }
+.public-player-stat-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.public-player-stat-grid > div { display: grid; align-content: center; min-height: 78px; gap: 5px; padding: 14px 12px; border: 1px solid var(--app-border); border-radius: var(--app-radius-md); background: var(--app-surface-alt); }
+.public-player-stat-grid strong { color: var(--app-text); font-size: clamp(18px, 3vw, 24px); }
+.public-player-stat-grid span { color: var(--app-text-muted); font-size: var(--app-text-xs); }
+.public-player-sports { padding-top: 4px; }
+.public-sport-profile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.public-sport-profile-card { display: flex; align-items: flex-start; gap: 13px; min-width: 0; padding: 16px; border: 1px solid var(--app-border); border-radius: var(--app-radius-md); background: var(--app-surface-alt); }
+.public-sport-profile-icon { display: grid; place-items: center; width: 42px; height: 42px; flex: 0 0 42px; border-radius: 12px; background: var(--app-selection-bg); color: var(--app-selection); font-size: 18px; }
+.public-sport-profile-card > div:last-child { min-width: 0; }
+.public-sport-profile-card ul { display: grid; gap: 4px; margin: 7px 0 0; padding-left: 17px; color: var(--app-text); }
+.public-sport-profile-card p { margin: 7px 0 0; color: var(--app-text-muted); font-size: var(--app-text-sm); }
+.public-profile-note { display: flex; gap: 9px; margin: 0; padding: 13px 15px; border: 1px solid var(--app-border); border-radius: var(--app-radius-md); background: var(--app-surface-alt); color: var(--app-text-muted); font-size: var(--app-text-xs); }
 .public-profile-note i { color: var(--app-primary-hover); }
-@media (max-width: 560px) { .public-player-page { margin-top: 35px; } .public-player-card { padding: 24px 18px; } .public-player-hero { margin-bottom: 25px; } .participant-profile-link { padding: 6px 8px; } .match-request-row > strong { min-width: 100px; } }
+.profile-privacy-settings { display: grid; gap: 9px; padding: 15px; border: 1px solid var(--app-border); border-radius: var(--app-radius-md); background: var(--app-surface-alt); }
+.profile-privacy-settings .field-help { margin: 0; color: var(--app-text-muted); font-size: var(--app-text-sm); }
+@media (max-width: 900px) { .public-player-stat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .public-player-page { width: min(100% - 24px, 620px); margin-top: 30px; } .public-player-card { gap: 22px; padding: 22px 16px; } .public-player-hero { align-items: flex-start; gap: 14px; } .public-player-avatar { width: 72px; height: 72px; } .public-sport-profile-grid { grid-template-columns: 1fr; } .participant-profile-link { padding: 6px 8px; } .match-request-row > strong { min-width: 100px; } }
+@media (max-width: 480px) { .public-player-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .public-player-stat-grid > div:last-child { grid-column: 1 / -1; } .public-player-identity h1 { font-size: 28px; } }
 .home-active-booking { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; margin: 26px 0 4px; padding: 18px 20px; border-color: var(--app-primary); background: linear-gradient(115deg, var(--app-surface), var(--app-surface-alt)); }
 .home-active-booking-icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 13px; background: color-mix(in srgb, var(--app-primary) 18%, transparent); color: var(--app-primary-hover); font-size: 19px; }
 .home-active-booking-content { min-width: 0; }

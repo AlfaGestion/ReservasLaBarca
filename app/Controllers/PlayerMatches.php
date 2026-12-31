@@ -62,7 +62,7 @@ class PlayerMatches extends BaseController
         $chat = new \App\Libraries\PlayerMatchChatService();
         if (! $chat->canPlayerAccess($matchId, $playerId)) return $this->response->setStatusCode(403)->setJSON(['error' => true, 'message' => 'No tenés acceso a este chat.']);
         $match = $this->match($matchId);
-        $page = $chat->messagePage($matchId, (int) $this->request->getGet('antes'), (int) $this->request->getGet('despues'), (int) ($this->request->getGet('limite') ?: 50), trim((string) $this->request->getGet('cambios_desde')));
+        $page = $chat->messagePage($matchId, (int) $this->request->getGet('antes'), (int) $this->request->getGet('despues'), (int) ($this->request->getGet('limite') ?: 50), trim((string) $this->request->getGet('cambios_desde')), (int) $this->request->getGet('alrededor'));
         $messages = $page['messages'];
         if ($match) foreach ($messages as &$chatMessage) $chatMessage['organizer_player_id'] = (int) ($match['organizer_player_id'] ?? 0);
         unset($chatMessage);
@@ -137,23 +137,103 @@ class PlayerMatches extends BaseController
             return $this->backWithError('app/partidos', 'No encontramos ese jugador.');
         }
 
+        return $this->renderPublicProfile($profile, $matchId, false);
+    }
+
+    public function publicProfilePreview()
+    {
+        $profile = $this->player();
+        if (! $profile) return redirect()->to(base_url('app/login'));
+
+        return $this->renderPublicProfile($profile, 0, true);
+    }
+
+    private function renderPublicProfile(array $profile, int $matchId, bool $isOwnPreview)
+    {
         $favoriteCodes = json_decode((string) ($profile['favorite_sports'] ?? '[]'), true);
-        if (! is_array($favoriteCodes)) {
-            $favoriteCodes = [];
-        }
-        $sports = $this->sports();
-        $favoriteSports = [];
-        foreach ($sports as $sport) {
-            if (in_array($sport['code'], $favoriteCodes, true) || in_array($sport['name'], $favoriteCodes, true)) {
-                $favoriteSports[] = $sport['name'];
-            }
-        }
+        $favoriteCodes = is_array($favoriteCodes) ? $favoriteCodes : [];
+        $showAge = (int) ($profile['show_age'] ?? 0) === 1;
+        $showLocality = (int) ($profile['show_locality'] ?? 0) === 1;
+        $showSportProfile = (int) ($profile['show_sport_profile'] ?? 0) === 1;
+        $sportData = $showSportProfile ? $this->publicSportProfiles($favoriteCodes, $profile['sport_profiles'] ?? '{}') : ['favorites' => [], 'profiles' => []];
+        $reputation = (new \App\Libraries\PlayerReputationService())->publicSummary((int) $profile['id']);
+        $age = $showAge && ! empty($profile['date_of_birth']) ? $this->ageFromBirthDate((string) $profile['date_of_birth']) : null;
+        $safePlayer = [
+            'first_name' => (string) ($profile['first_name'] ?? ''),
+            'last_name' => (string) ($profile['last_name'] ?? ''),
+            'created_at' => (string) ($profile['created_at'] ?? ''),
+            'member_since' => $this->memberSinceLabel((string) ($profile['created_at'] ?? '')),
+            'age' => $age,
+            'locality' => $showLocality ? trim((string) ($profile['locality'] ?? '')) : '',
+        ];
 
         return $this->page('player_public_profile', [
-            'publicPlayer' => $profile,
-            'favoriteSports' => $favoriteSports,
+            'publicPlayer' => $safePlayer,
+            'favoriteSports' => $sportData['favorites'],
+            'sportProfiles' => $sportData['profiles'],
+            'reputationSummary' => $reputation,
             'matchId' => $matchId,
+            'isOwnPreview' => $isOwnPreview,
         ]);
+    }
+
+    private function publicSportProfiles(array $favoriteCodes, string $encodedProfiles): array
+    {
+        $profiles = json_decode($encodedProfiles, true);
+        $profiles = is_array($profiles) ? $profiles : [];
+        $favoriteSports = [];
+        $sportProfiles = [];
+        $labels = [
+            'football' => [
+                'name' => 'Fútbol',
+                'position' => ['arquero' => 'Arquero', 'defensor' => 'Defensor', 'mediocampista' => 'Mediocampista', 'delantero' => 'Delantero', 'cualquier' => 'Cualquier posición'],
+                'level' => ['principiante' => 'Principiante', 'intermedio' => 'Intermedio', 'avanzado' => 'Avanzado'],
+            ],
+            'padel' => [
+                'name' => 'Pádel',
+                'position' => ['drive' => 'Drive', 'reves' => 'Revés', 'ambos' => 'Ambos lados'],
+                'category' => ['principiante' => 'Principiante', 'sin_categoria' => 'Sin categoría / No sé'],
+            ],
+        ];
+        foreach ($favoriteCodes as $code) {
+            $code = (string) $code;
+            $normalizedCode = strtolower(strtr($code, ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u']));
+            if (strpos($normalizedCode, 'futbol') !== false) $code = 'football';
+            if (strpos($normalizedCode, 'padel') !== false) $code = 'padel';
+            if (! isset($labels[$code])) continue;
+            $favoriteSports[] = $labels[$code]['name'];
+            $details = [];
+            $values = is_array($profiles[$code] ?? null) ? $profiles[$code] : [];
+            if ($code === 'football') {
+                if (! empty($values['position']) && isset($labels[$code]['position'][$values['position']])) $details[] = $labels[$code]['position'][$values['position']];
+                if (! empty($values['level']) && isset($labels[$code]['level'][$values['level']])) $details[] = 'Nivel ' . strtolower($labels[$code]['level'][$values['level']]);
+            }
+            if ($code === 'padel') {
+                if (! empty($values['category'])) $details[] = isset($labels[$code]['category'][$values['category']]) ? $labels[$code]['category'][$values['category']] : $values['category'] . '.ª categoría';
+                if (! empty($values['position']) && isset($labels[$code]['position'][$values['position']])) $details[] = $labels[$code]['position'][$values['position']];
+            }
+            $sportProfiles[] = ['code' => $code, 'name' => $labels[$code]['name'], 'details' => $details];
+        }
+
+        return ['favorites' => $favoriteSports, 'profiles' => $sportProfiles];
+    }
+
+    private function ageFromBirthDate(string $birthDate): ?int
+    {
+        try {
+            $date = new \DateTime($birthDate);
+            return $date > new \DateTime('today') ? null : $date->diff(new \DateTime('today'))->y;
+        } catch (\Throwable $exception) {
+            return null;
+        }
+    }
+
+    private function memberSinceLabel(string $createdAt): string
+    {
+        $timestamp = strtotime($createdAt);
+        if ($timestamp === false) return 'fecha no disponible';
+        $months = [1 => 'enero', 2 => 'febrero', 3 => 'marzo', 4 => 'abril', 5 => 'mayo', 6 => 'junio', 7 => 'julio', 8 => 'agosto', 9 => 'septiembre', 10 => 'octubre', 11 => 'noviembre', 12 => 'diciembre'];
+        return ($months[(int) date('n', $timestamp)] ?? '') . ' de ' . date('Y', $timestamp);
     }
 
     public function mine()
@@ -370,13 +450,20 @@ class PlayerMatches extends BaseController
     private function canViewProfileInMatch(int $viewerId, int $playerId, int $matchId): bool
     {
         $match = $this->match($matchId);
-        if (! $match || (int) $match['annulled'] === 1) {
+        if (! $match || (int) $match['annulled'] === 1 || ($match['status'] ?? '') === 'cancelled') {
             return false;
         }
+        $activeParticipant = static function (int $matchId, int $playerId): ?array {
+            return (new PlayerMatchParticipantsModel())
+                ->where('match_id', $matchId)
+                ->where('player_id', $playerId)
+                ->whereIn('status', ['confirmed', 'payment_pending'])
+                ->first();
+        };
         if ((int) $match['organizer_player_id'] === $viewerId) {
-            return $this->participant($matchId, $playerId) !== null || (new PlayerMatchRequestsModel())->where('match_id', $matchId)->where('player_id', $playerId)->first() !== null;
+            return $activeParticipant($matchId, $playerId) !== null || (new PlayerMatchRequestsModel())->where('match_id', $matchId)->where('player_id', $playerId)->where('status', 'pending')->first() !== null;
         }
-        return $this->participant($matchId, $viewerId) !== null && $this->participant($matchId, $playerId) !== null;
+        return $activeParticipant($matchId, $viewerId) !== null && $activeParticipant($matchId, $playerId) !== null;
     }
     private function requestFor(int $matchId): ?array { return (new PlayerMatchRequestsModel())->where('match_id', $matchId)->where('player_id', (int) $this->player()['id'])->first(); }
     private function pendingForMatch(int $matchId): array { return \Config\Database::connect()->table('player_match_requests r')->select('r.*, a.first_name, a.last_name')->join('player_accounts a', 'a.id = r.player_id')->where('r.match_id', $matchId)->where('r.status', 'pending')->orderBy('r.created_at', 'ASC')->get()->getResultArray(); }

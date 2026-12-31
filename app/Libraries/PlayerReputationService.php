@@ -86,6 +86,47 @@ class PlayerReputationService
         ];
     }
 
+    /** Devuelve únicamente datos seguros para el perfil público del jugador. */
+    public function publicSummary(int $playerId): array
+    {
+        $settings = $this->settings();
+        $profile = $this->profile($playerId);
+        $db = $this->db();
+        $stats = $db->table('player_match_participants p')
+            ->select("SUM(CASE WHEN p.attendance_status = 'attended' THEN 1 ELSE 0 END) AS attended, SUM(CASE WHEN p.attendance_status IN ('attended', 'absent') THEN 1 ELSE 0 END) AS decided", false)
+            ->where('p.player_id', $playerId)
+            ->get()->getRowArray() ?: [];
+        $attended = (int) ($stats['attended'] ?? 0);
+        $decided = (int) ($stats['decided'] ?? 0);
+        $organized = $db->table('player_matches m')
+            ->join('bookings b', 'b.id = m.booking_id')
+            ->where('m.organizer_player_id', $playerId)
+            ->where('m.status !=', 'cancelled')
+            ->where('b.annulled', 0)
+            ->where('b.date <', date('Y-m-d'))
+            ->countAllResults();
+        $completed = $db->table('player_match_participants p')
+            ->join('player_matches m', 'm.id = p.match_id')
+            ->join('bookings b', 'b.id = m.booking_id')
+            ->where('p.player_id', $playerId)
+            ->whereIn('p.attendance_status', ['attended', 'absent'])
+            ->where('m.status !=', 'cancelled')
+            ->where('b.annulled', 0)
+            ->countAllResults();
+
+        return [
+            'enabled' => (int) $settings['enabled'] === 1,
+            'ranking_enabled' => (int) $settings['public_ranking_enabled'] === 1,
+            'score' => (int) ($profile['score'] ?? $settings['initial_score']),
+            'level' => $profile['level'] ?? ['name' => 'Sin nivel', 'color' => 'secondary'],
+            'position' => $profile['position'] ?? null,
+            'matches_played' => $attended,
+            'organized_matches' => (int) $organized,
+            'completed_matches' => (int) $completed,
+            'attendance_percentage' => $decided > 0 ? round(($attended / $decided) * 100, 1) : null,
+        ];
+    }
+
     public function ranking(): array
     {
         $settings = $this->settings();

@@ -53,7 +53,8 @@ class PlayerPortal extends BaseController
         $date = \DateTime::createFromFormat('!d/m/Y', $value);
         $errors = \DateTime::getLastErrors();
         if (! $date || (is_array($errors) && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)) || $date->format('d/m/Y') !== $value) return null;
-        if ($date > new \DateTime('today')) return null;
+        $today = new \DateTime('today');
+        if ($date > $today || $date < (clone $today)->modify('-120 years')) return null;
 
         return $date->format('Y-m-d');
     }
@@ -306,7 +307,8 @@ class PlayerPortal extends BaseController
     public function updateProfile()
     {
         $player = $this->currentPlayer();
-        $birthDate = $this->parseBirthDate($this->input('date_of_birth'));
+        $birthDateInput = trim($this->input('date_of_birth'));
+        $birthDate = $birthDateInput === '' ? null : $this->parseBirthDate($birthDateInput);
         $data = [
             'first_name' => $this->input('first_name'),
             'last_name' => $this->input('last_name'),
@@ -317,6 +319,10 @@ class PlayerPortal extends BaseController
             'notify_favorite_matches' => $this->request->getPost('notify_favorite_matches') ? 1 : 0,
             'updated_at' => date('Y-m-d H:i:s'),
         ];
+        $db = \Config\Database::connect();
+        foreach (['show_age', 'show_locality', 'show_sport_profile'] as $privacyField) {
+            if ($db->fieldExists($privacyField, 'player_accounts')) $data[$privacyField] = $this->request->getPost($privacyField) ? 1 : 0;
+        }
         $sportProfiles = json_decode((string) ($player['sport_profiles'] ?? '{}'), true);
         $sportProfiles = is_array($sportProfiles) ? $sportProfiles : [];
         $footballPositions = ['arquero', 'defensor', 'mediocampista', 'delantero', 'cualquier'];
@@ -339,13 +345,13 @@ class PlayerPortal extends BaseController
                 'category' => in_array($padelCategory, $padelCategories, true) ? $padelCategory : null,
             ]);
         }
-        if (\Config\Database::connect()->fieldExists('sport_profiles', 'player_accounts')) {
+        if ($db->fieldExists('sport_profiles', 'player_accounts')) {
             $data['sport_profiles'] = json_encode($sportProfiles, JSON_UNESCAPED_UNICODE);
         }
         if (! $player || $data['first_name'] === '' || $data['last_name'] === '') {
             return $this->redirectWithError('app/perfil', 'Nombre y apellido son obligatorios.');
         }
-        if ($birthDate === null) return $this->redirectWithError('app/perfil', 'Ingresá una fecha de nacimiento válida con el formato DD/MM/YYYY.');
+        if ($birthDateInput !== '' && $birthDate === null) return $this->redirectWithError('app/perfil', 'Ingresá una fecha de nacimiento válida con el formato DD/MM/YYYY.');
         $this->players()->update($player['id'], $data);
         return redirect()->to(base_url('app/perfil'))->with('player_msg', ['type' => 'success', 'body' => 'Perfil actualizado.']);
     }
