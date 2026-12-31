@@ -34,7 +34,7 @@
             </div>
             <label>Correo electrónico<input type="email" name="email" required autocomplete="email"></label>
             <label>Teléfono<input type="tel" name="phone" required autocomplete="tel"></label>
-            <label for="player-date-of-birth">Fecha de nacimiento<input id="player-date-of-birth" type="text" name="date_of_birth" required inputmode="numeric" maxlength="10" pattern="[0-9]{2}/[0-9]{2}/[0-9]{4}" placeholder="DD/MM/YYYY" autocomplete="bday"><small>Usá el formato DD/MM/YYYY.</small></label>
+            <label for="player-date-of-birth">Fecha de nacimiento<input id="player-date-of-birth" type="text" name="date_of_birth" data-date-input="birth" required inputmode="numeric" maxlength="10" pattern="[0-9]{2}/[0-9]{2}/[0-9]{4}" placeholder="DD/MM/YYYY" autocomplete="bday"><small>Usá el formato DD/MM/YYYY.</small></label>
             <div class="form-row password-row">
                 <div class="password-field">
                     <label for="player-password">Contraseña</label>
